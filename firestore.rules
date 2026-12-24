@@ -67,10 +67,17 @@ rules_version = '2';
 //   - priority: string (required, 'Critical' | 'Urgent')
 //   - address: string (required, 1..500)
 //   - notes: string (required, 0..1000)
-//   - gpsLat: number (-90..90) | null (required)
-//   - gpsLng: number (-180..180) | null (required)
+//   - gpsLat: number (-90..90) | null (required, paired with gpsLng)
+//   - gpsLng: number (-180..180) | null (required, paired with gpsLat)
+//   - gpsAccuracy: number (0..50000) | null (optional, GPS accuracy in meters)
 //   - mapsUrl: string (required, 0..300, '' or https://www.google.com/maps...)
-//   - status: string (required, 'pending' | 'dispatched' | 'completed'; create='pending' for patients)
+//   - liveTracking: bool (optional, true while patient streams live GPS)
+//   - locationUpdatedAt: timestamp | number epoch ms (optional, last GPS fix time)
+//   - callerEmail: string (optional, 0..200, '' or email; must match auth token email if non-empty for non-admins, immutable)
+//   - callerDisplayName: string (optional, 0..120, immutable)
+//   - callerPhotoUrl: string (optional, 0..500, '' or https://..., immutable)
+//   - authProvider: string (optional, 'google' | 'anonymous'; 'google' requires google.com sign_in_provider for non-admins, immutable)
+//   - status: string (required, 'pending' | 'dispatched' | 'completed'; create='pending' for patients, immutable by non-admins)
 //   - isSample: bool (optional, immutable, false/absent on patient create)
 //   - createdAt: timestamp | number epoch ms (required, immutable)
 //   - updatedAt: timestamp | number epoch ms (required)
@@ -182,6 +189,37 @@ service cloud.firestore {
         && val.matches('^[0-9+\\s\\-]{8,20}$');
     }
 
+    // Optional email validation (empty string allowed for anonymous callers)
+    function isValidOptionalEmail(data, field, maxLen) {
+      return !(field in data)
+        || (
+          isValidString(data[field], 0, maxLen)
+          && (data[field] == '' || data[field].matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$'))
+        );
+    }
+
+    // Optional HTTPS URL validation (empty string allowed; blocks javascript:/data:/http:)
+    function isValidOptionalHttpsUrl(data, field, maxLen) {
+      return !(field in data)
+        || (
+          isValidString(data[field], 0, maxLen)
+          && (data[field] == '' || data[field].matches('^https://.*'))
+        );
+    }
+
+    // Optional GPS accuracy in meters (null or 0..50000)
+    function isValidOptionalGpsAccuracy(data) {
+      return !('gpsAccuracy' in data)
+        || data.gpsAccuracy == null
+        || (data.gpsAccuracy is number && data.gpsAccuracy >= 0 && data.gpsAccuracy <= 50000);
+    }
+
+    // Optional authProvider enum validation
+    function isValidOptionalAuthProvider(data) {
+      return !('authProvider' in data)
+        || (data.authProvider is string && data.authProvider in ['google', 'anonymous']);
+    }
+
     // ===============================================================
     // Domain Validators (Invoked in BOTH create and update rules)
     // ===============================================================
@@ -252,7 +290,9 @@ service cloud.firestore {
     function isValidEmergency(data) {
       let allowedKeys = [
         'ownerUid', 'patientName', 'phone', 'type', 'priority',
-        'address', 'notes', 'gpsLat', 'gpsLng', 'mapsUrl',
+        'address', 'notes', 'gpsLat', 'gpsLng', 'gpsAccuracy',
+        'mapsUrl', 'liveTracking', 'locationUpdatedAt',
+        'callerEmail', 'callerDisplayName', 'callerPhotoUrl', 'authProvider',
         'status', 'isSample', 'createdAt', 'updatedAt'
       ];
       let requiredKeys = [
@@ -271,7 +311,15 @@ service cloud.firestore {
         && isValidString(data.notes, 0, 1000)
         && isValidLatitude(data.gpsLat)
         && isValidLongitude(data.gpsLng)
+        && ((data.gpsLat == null) == (data.gpsLng == null))
+        && isValidOptionalGpsAccuracy(data)
         && isValidMapsUrl(data.mapsUrl)
+        && isValidOptionalBool(data, 'liveTracking')
+        && isValidOptionalTimeValue(data, 'locationUpdatedAt')
+        && isValidOptionalEmail(data, 'callerEmail', 200)
+        && isValidOptionalString(data, 'callerDisplayName', 0, 120)
+        && isValidOptionalHttpsUrl(data, 'callerPhotoUrl', 500)
+        && isValidOptionalAuthProvider(data)
         && data.status in ['pending', 'dispatched', 'completed']
         && isValidOptionalBool(data, 'isSample')
         && isValidTimeValue(data.createdAt)
@@ -402,16 +450,54 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && (
           isAdmin()
-          || (!('isSample' in request.resource.data) || request.resource.data.isSample == false)
+          || (
+            (!('isSample' in request.resource.data) || request.resource.data.isSample == false)
+            && (
+              !('authProvider' in request.resource.data)
+              || request.resource.data.authProvider == 'anonymous'
+              || (
+                'firebase' in request.auth.token
+                && request.auth.token.firebase.sign_in_provider == 'google.com'
+              )
+            )
+            && (
+              !('callerEmail' in request.resource.data)
+              || request.resource.data.callerEmail == ''
+              || (
+                'email' in request.auth.token
+                && request.resource.data.callerEmail == request.auth.token.email
+              )
+            )
+          )
         );
 
-      // Only admins can update dispatch status and updatedAt; identity & creation fields stay immutable
-      allow update: if isAdmin()
+      allow update: if isSignedIn()
         && isValidEmergency(request.resource.data)
         && uidNotModified()
         && areImmutableFieldsUnchanged(['ownerUid', 'createdAt', 'isSample'])
-        && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'updatedAt']);
+        && (
+          // Admin: may update ONLY dispatch status and updatedAt
+          (
+            isAdmin()
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'updatedAt'])
+          )
+          // Emergency owner: may update ONLY live GPS tracking fields (cannot alter status or identity)
+          || (
+            resource.data.ownerUid == request.auth.uid
+            && areImmutableFieldsUnchanged([
+              'ownerUid', 'createdAt', 'isSample', 'status',
+              'patientName', 'phone', 'type', 'priority',
+              'address', 'notes',
+              'callerEmail', 'callerDisplayName', 'callerPhotoUrl', 'authProvider'
+            ])
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly([
+                'gpsLat', 'gpsLng', 'gpsAccuracy', 'mapsUrl',
+                'liveTracking', 'locationUpdatedAt', 'updatedAt'
+              ])
+          )
+        );
 
       allow delete: if isAdmin();
     }
