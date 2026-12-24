@@ -368,10 +368,15 @@
           <h2 id="viewTitle">Live Patient Chats</h2>
           <span id="subHeaderText" style="font-size:0.84rem;color:var(--text-muted);">Real-time Cloud Firestore inbox synced across all devices</span>
         </div>
-        <div class="sync-pill" id="syncPill">
-          <span class="notice-dot"></span> <span id="syncPillText">Connecting...</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost btn-sm" id="forceRefreshBtn">🔄 Refresh</button>
+          <div class="sync-pill" id="syncPill">
+            <span class="notice-dot"></span> <span id="syncPillText">Connecting...</span>
+          </div>
         </div>
       </div>
+
+      <div id="cloudErrorBanner" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:12px 16px;border-radius:14px;font-size:0.84rem;font-weight:700;"></div>
 
       <section class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">Total Chats</div><div class="kpi-val" id="kpiTotalChats">0</div></div>
@@ -702,7 +707,7 @@
         }
         const box = document.getElementById("threadList");
         if (!list.length) {
-          box.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-muted);font-size:0.86rem;">No conversations yet. Messages from the main website appear here live.</div>`;
+          box.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-muted);font-size:0.84rem;line-height:1.55;">No patient messages in Firestore yet.<br/><br/><strong>Tip:</strong> Make sure <strong>Anonymous</strong> sign-in is enabled in Firebase Console → Authentication → Sign-in method so patients on <code>index.html</code> can send live messages here.</div>`;
           return;
         }
         if (!selectedThreadId && list.length) selectedThreadId = list[0].id;
@@ -922,6 +927,17 @@
         renderEmergencies();
       }
 
+      document.getElementById("forceRefreshBtn").addEventListener("click", () => {
+        const user = FB && FB.auth ? FB.auth.currentUser : null;
+        if (user && !user.isAnonymous && Store.getCloudState().isAdmin) {
+          Store.initAdminCloud(user);
+          showToast("Re-synced live with Firebase Firestore!", "success");
+        } else {
+          renderAll();
+          showToast("Dashboard refreshed.");
+        }
+      });
+
       Store.subscribe((ev) => {
         if (ev.type === "patient_message") {
           Store.playAlertTone("chat");
@@ -930,7 +946,12 @@
           Store.playAlertTone("emergency");
           showToast(`🚨 URGENT EMERGENCY: ${ev.meta && ev.meta.emergency ? ev.meta.emergency.type : "Ambulance"}!`, "danger");
         } else if (ev.type === "cloud_error") {
+          const eb = document.getElementById("cloudErrorBanner");
+          if (eb) { eb.style.display = "block"; eb.textContent = "⚠️ " + ev.meta.error; }
           showToast(ev.meta.error, "danger");
+        } else if (ev.type === "threads_synced" || ev.type === "emergencies_synced") {
+          const eb = document.getElementById("cloudErrorBanner");
+          if (eb && Store.getCloudState().mode === "cloud") eb.style.display = "none";
         }
         renderAll();
       });
