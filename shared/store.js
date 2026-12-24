@@ -1,7 +1,12 @@
 /**
- * AL-RAHMAN HOSPITAL — Hybrid Real-Time Store
+ * AL-RAHMAN HOSPITAL — Bulletproof Hybrid Real-Time Store
  * Cloud-First: Firebase Firestore (spsir-6f634) for live multi-device real-time sync
- * Graceful Fallback: localStorage + BroadcastChannel if offline or before Console setup.
+ * Fixes:
+ *   - Awaits Anonymous Auth promise before every patient write (no race conditions)
+ *   - Atomic writeBatch when creating new chat_threads + first message
+ *   - Auto-recovers if a saved local threadId is stale/deleted/owned by another UID
+ *   - Uses safe toMs() timestamp normalization + client-side sort fallback (never drops docs)
+ *   - Surfaces exact Firestore errors & truthful { synced: 'cloud' | 'local' } status
  */
 (function (window) {
   const STORAGE_KEY = "alrahman_hospital_db_v2";
@@ -14,14 +19,26 @@
 
   const FB = () => window.AlRahmanFirebase || null;
   let cloudState = {
-    mode: "local", // "cloud" | "local"
+    mode: "connecting", // "connecting" | "cloud" | "local"
     reason: "",
+    errorCode: "",
     uid: null,
-    isAdmin: false
+    isAdmin: false,
+    lastSyncAt: 0
   };
-  let listeners = [];
+  let patientCloudPromise = null;
   let unsubs = [];
+  const adminMsgUnsubs = {};
   let memoryCache = null;
+
+  function toMs(val) {
+    if (!val) return Date.now();
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+    if (typeof val.toMillis === "function") return val.toMillis();
+    if (val.seconds) return val.seconds * 1000;
+    const parsed = Date.parse(val);
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }
 
   function uid(prefix) {
     return (
@@ -61,7 +78,6 @@
     const now = Date.now();
     const min = 60 * 1000;
     const hr = 60 * min;
-
     return {
       version: 2,
       settings: defaultSettings(),
@@ -91,7 +107,7 @@
               id: "M-101-2",
               sender: "admin",
               senderUid: "demo-admin",
-              text: "Walaikum Assalam! Ji haan, Al-Rahman Hospital Ayushman Bharat PM-JAY ke antargat empanelled hai. Kripya Ayushman Card, Aadhaar Card aur purane reports lekar reception par milein.",
+              text: "Walaikum Assalam! Ji haan, Al-Rahman Hospital Ayushman Bharat PM-JAY ke antargat empanelled hai.",
               timestamp: now - 25 * min
             },
             {
@@ -100,29 +116,6 @@
               senderUid: "demo-user-1",
               text: "Shukriya! Kal subah 10:30 baje aa sakte hain checkup ke liye?",
               timestamp: now - 14 * min
-            }
-          ]
-        },
-        {
-          id: "THR-DEMO-102",
-          ownerUid: "demo-user-2",
-          patientName: "Pooja Verma (Sample)",
-          phone: "+91 94150 88210",
-          topic: "ENT Care (Ear, Nose & Throat)",
-          status: "open",
-          isSample: true,
-          unreadAdmin: 1,
-          unreadPatient: 0,
-          lastMessage: "Hello, I want to consult the ENT specialist for recurring sinus and throat pain.",
-          createdAt: now - 2.5 * hr,
-          updatedAt: now - 52 * min,
-          messages: [
-            {
-              id: "M-102-1",
-              sender: "patient",
-              senderUid: "demo-user-2",
-              text: "Hello, I want to consult the ENT specialist for recurring sinus and throat pain. What is today's OPD timing?",
-              timestamp: now - 52 * min
             }
           ]
         }
@@ -140,7 +133,7 @@
           gpsLat: 27.4312,
           gpsLng: 82.1815,
           mapsUrl: "https://www.google.com/maps?q=27.4312,82.1815",
-          status: "dispatched",
+          status: "pending",
           isSample: true,
           createdAt: now - 95 * min,
           updatedAt: now - 70 * min
@@ -205,7 +198,6 @@
   }
 
   function subscribe(callback) {
-    listeners.push(callback);
     const onLocal = (e) => callback(e.detail || { type: "update" });
     const onStorage = (e) => {
       if (e.key === STORAGE_KEY && cloudState.mode === "local") {
@@ -213,14 +205,14 @@
         callback({ type: "storage", cloudState: { ...cloudState } });
       }
     };
-    window.addEventListener("alrahman:db", onLocal);
-    window.addEventListener("storage", onStorage);
     const onBC = (e) => {
       if (cloudState.mode === "local") {
         memoryCache = loadLocal();
         callback(e.data || { type: "broadcast" });
       }
     };
+    window.addEventListener("alrahman:db", onLocal);
+    window.addEventListener("storage", onStorage);
     if (channel) channel.addEventListener("message", onBC);
     return () => {
       window.removeEventListener("alrahman:db", onLocal);
@@ -234,6 +226,10 @@
       const u = unsubs.pop();
       try { u(); } catch (e) {}
     }
+    Object.keys(adminMsgUnsubs).forEach((k) => {
+      try { adminMsgUnsubs[k](); } catch (e) {}
+      delete adminMsgUnsubs[k];
+    });
   }
 
   function getCloudState() {
@@ -241,52 +237,83 @@
   }
 
   /**
-   * Initialize Firebase Firestore real-time mode for PATIENT pages (index.html / emergency.html)
+   * Patient Firebase Cloud initialization — cached promise + clean retry
    */
-  async function initPatientCloud() {
-    const fb = FB();
-    if (!fb || !fb.isReady()) {
-      cloudState = { mode: "local", reason: "Firebase SDK unavailable", uid: null, isAdmin: false };
-      emit("cloud_status", cloudState);
-      return cloudState;
-    }
+  async function initPatientCloud(forceRetry = false) {
+    if (patientCloudPromise && !forceRetry) return patientCloudPromise;
 
-    // 1. Public settings listener (works even before Anonymous Auth)
-    try {
-      const sUnsub = fb.db.collection("settings").doc("public").onSnapshot(
-        (snap) => {
-          if (snap.exists) {
-            const cur = getDbSnapshot();
-            cur.settings = { ...defaultSettings(), ...snap.data() };
-            persistLocal(cur);
-            emit("settings_updated", { source: "cloud" });
-          }
-        },
-        () => {}
-      );
-      unsubs.push(sUnsub);
-    } catch (e) {}
+    patientCloudPromise = (async () => {
+      const fb = FB();
+      if (!fb || !fb.isReady()) {
+        cloudState = {
+          mode: "local",
+          reason: "Firebase SDK failed to load. Check internet connection.",
+          errorCode: "sdk-missing",
+          uid: null,
+          isAdmin: false,
+          lastSyncAt: 0
+        };
+        emit("cloud_status", cloudState);
+        return cloudState;
+      }
 
-    // 2. Anonymous Auth so patient strictly owns ONLY their own chat & emergency records
-    const user = await fb.ensurePatientAuth();
-    if (!user) {
+      // 1. Public settings listener (works even without Anonymous Auth)
+      try {
+        const sUnsub = fb.db.collection("settings").doc("public").onSnapshot(
+          (snap) => {
+            if (snap.exists) {
+              const cur = getDbSnapshot();
+              cur.settings = { ...defaultSettings(), ...snap.data() };
+              persistLocal(cur);
+              emit("settings_updated", { source: "cloud" });
+            }
+          },
+          (err) => console.warn("[Public settings]", err && err.code)
+        );
+        unsubs.push(sUnsub);
+      } catch (e) {}
+
+      // 2. Anonymous Auth (required by firestore.rules for patient PII isolation)
+      let user = fb.auth.currentUser;
+      if (!user) {
+        try {
+          const cred = await fb.auth.signInAnonymously();
+          user = cred.user;
+        } catch (err) {
+          const code = (err && err.code) || "auth-error";
+          cloudState = {
+            mode: "local",
+            reason:
+              code === "auth/operation-not-allowed" || code === "auth/admin-restricted-operation"
+                ? "Enable 'Anonymous' in Firebase Console → Authentication → Sign-in method so patient messages reach Admin live!"
+                : fb.formatError(err),
+            errorCode: code,
+            uid: null,
+            isAdmin: false,
+            lastSyncAt: 0
+          };
+          console.warn("[Al-Rahman Patient Auth]", code, err && err.message);
+          emit("cloud_status", cloudState);
+          return cloudState;
+        }
+      }
+
       cloudState = {
-        mode: "local",
-        reason: "Enable Anonymous sign-in in Firebase Console for cross-device live chat.",
-        uid: null,
-        isAdmin: false
+        mode: "cloud",
+        reason: "Connected live to Firebase (spsir-6f634)",
+        errorCode: "",
+        uid: user.uid,
+        isAdmin: false,
+        lastSyncAt: Date.now()
       };
       emit("cloud_status", cloudState);
+
+      watchActivePatientThread();
+      watchActivePatientEmergency();
       return cloudState;
-    }
+    })();
 
-    cloudState = { mode: "cloud", reason: "Connected to Firebase spsir-6f634", uid: user.uid, isAdmin: false };
-    emit("cloud_status", cloudState);
-
-    // Attach live listeners to patient's active thread & emergency if saved
-    watchActivePatientThread();
-    watchActivePatientEmergency();
-    return cloudState;
+    return patientCloudPromise;
   }
 
   let activeThreadUnsub = null;
@@ -305,6 +332,8 @@
       (snap) => {
         if (!snap.exists) return;
         const data = { id: snap.id, ...snap.data() };
+        data.createdAt = toMs(data.createdAt);
+        data.updatedAt = toMs(data.updatedAt);
         const cur = getDbSnapshot();
         const existing = cur.threads.find((t) => t.id === tid);
         data.messages = existing ? existing.messages : [];
@@ -312,16 +341,27 @@
         persistLocal(cur);
         emit("thread_status", { threadId: tid, source: "cloud" });
       },
-      (err) => console.warn("[Thread watch]", err && err.code)
+      (err) => {
+        console.warn("[Thread watch]", err && err.code);
+        // If stale thread owned by a previous anonymous UID, reset cleanly so next send creates a fresh thread
+        if (err && (err.code === "permission-denied" || err.code === "not-found")) {
+          localStorage.removeItem(PATIENT_THREAD_KEY);
+        }
+      }
     );
 
     let firstSnap = true;
     activeMsgsUnsub = ref
       .collection("messages")
-      .orderBy("timestamp", "asc")
       .onSnapshot(
         (qs) => {
-          const msgs = qs.docs.map((d) => ({ id: d.id, ...d.data() }));
+          const msgs = qs.docs
+            .map((d) => {
+              const md = d.data();
+              return { id: d.id, ...md, timestamp: toMs(md.timestamp) };
+            })
+            .sort((a, b) => a.timestamp - b.timestamp);
+
           const cur = getDbSnapshot();
           let thread = cur.threads.find((t) => t.id === tid);
           const prevCount = thread ? (thread.messages || []).length : 0;
@@ -359,6 +399,8 @@
         (snap) => {
           if (!snap.exists) return;
           const item = { id: snap.id, ...snap.data() };
+          item.createdAt = toMs(item.createdAt);
+          item.updatedAt = toMs(item.updatedAt);
           const cur = getDbSnapshot();
           cur.emergencies = [item, ...cur.emergencies.filter((e) => e.id !== id)];
           persistLocal(cur);
@@ -369,25 +411,51 @@
   }
 
   /**
-   * Initialize Firebase Firestore real-time mode for VERIFIED ADMIN (admin/index.html)
+   * Verified Admin Firestore real-time mode (uses unordered listeners + client-side sort so NO doc is ever dropped!)
    */
-  const adminMsgUnsubs = {};
+  function attachAdminThreadMessages(fb, threadId) {
+    if (adminMsgUnsubs[threadId]) return;
+    adminMsgUnsubs[threadId] = fb.db
+      .collection("chat_threads")
+      .doc(threadId)
+      .collection("messages")
+      .onSnapshot(
+        (mqs) => {
+          const msgs = mqs.docs
+            .map((m) => {
+              const md = m.data();
+              return { id: m.id, ...md, timestamp: toMs(md.timestamp) };
+            })
+            .sort((a, b) => a.timestamp - b.timestamp);
+          const found = memoryCache.threads.find((x) => x.id === threadId);
+          if (found) found.messages = msgs;
+          cloudState.lastSyncAt = Date.now();
+          emit("thread_messages", { threadId, source: "cloud" });
+        },
+        (err) => {
+          console.warn("[Admin messages]", threadId, err && err.code);
+          emit("cloud_error", { error: "Message read error: " + fb.formatError(err) });
+        }
+      );
+  }
+
   function initAdminCloud(user) {
     clearCloudListeners();
-    Object.keys(adminMsgUnsubs).forEach((k) => {
-      try { adminMsgUnsubs[k](); } catch (e) {}
-      delete adminMsgUnsubs[k];
-    });
-
     const fb = FB();
     if (!fb || !fb.isReady() || !user) {
-      cloudState = { mode: "local", reason: "Demo preview mode", uid: null, isAdmin: false };
+      cloudState = { mode: "local", reason: "Demo preview mode", errorCode: "", uid: null, isAdmin: false, lastSyncAt: 0 };
       emit("cloud_status", cloudState);
       return cloudState;
     }
 
-    cloudState = { mode: "cloud", reason: "Verified Admin Live Sync (spsir-6f634)", uid: user.uid, isAdmin: true };
-    // Start fresh cloud view cache (don't mix stale sample threads into real live inbox)
+    cloudState = {
+      mode: "cloud",
+      reason: "Verified Admin Live Sync (spsir-6f634)",
+      errorCode: "",
+      uid: user.uid,
+      isAdmin: true,
+      lastSyncAt: Date.now()
+    };
     memoryCache = { version: 2, settings: defaultSettings(), threads: [], emergencies: [] };
     emit("cloud_status", cloudState);
 
@@ -397,82 +465,87 @@
         (snap) => {
           if (snap.exists) {
             memoryCache.settings = { ...defaultSettings(), ...snap.data() };
+            cloudState.lastSyncAt = Date.now();
             emit("settings_updated", { source: "cloud" });
           }
         },
-        () => {}
+        (err) => emit("cloud_error", { error: "Settings sync error: " + fb.formatError(err) })
       )
     );
 
-    // 2. All Chat Threads
+    // 2. All Chat Threads (client-side sort guarantees no doc without updatedAt index is hidden)
     let initialThreads = true;
     unsubs.push(
-      fb.db.collection("chat_threads").orderBy("updatedAt", "desc").onSnapshot(
+      fb.db.collection("chat_threads").onSnapshot(
         (qs) => {
           const prevMap = {};
           memoryCache.threads.forEach((t) => { prevMap[t.id] = t; });
 
           let newPatientMsg = null;
-          memoryCache.threads = qs.docs.map((docSnap) => {
-            const d = docSnap.data();
-            const prev = prevMap[docSnap.id];
-            if (!initialThreads && d.unreadAdmin > (prev ? prev.unreadAdmin || 0 : 0)) {
-              newPatientMsg = d.patientName || "Patient";
-            }
-            // Subscribe to subcollection messages once per thread
-            if (!adminMsgUnsubs[docSnap.id]) {
-              adminMsgUnsubs[docSnap.id] = fb.db
-                .collection("chat_threads")
-                .doc(docSnap.id)
-                .collection("messages")
-                .orderBy("timestamp", "asc")
-                .onSnapshot((mqs) => {
-                  const msgs = mqs.docs.map((m) => ({ id: m.id, ...m.data() }));
-                  const found = memoryCache.threads.find((x) => x.id === docSnap.id);
-                  if (found) found.messages = msgs;
-                  emit("thread_messages", { threadId: docSnap.id, source: "cloud" });
-                }, () => {});
-            }
-            return {
-              id: docSnap.id,
-              ...d,
-              messages: prev ? prev.messages || [] : []
-            };
-          });
+          memoryCache.threads = qs.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              const prev = prevMap[docSnap.id];
+              const updatedAt = toMs(d.updatedAt);
+              const createdAt = toMs(d.createdAt);
+              if (!initialThreads && (d.unreadAdmin || 0) > (prev ? prev.unreadAdmin || 0 : 0)) {
+                newPatientMsg = d.patientName || "Patient";
+              }
+              attachAdminThreadMessages(fb, docSnap.id);
+              return {
+                id: docSnap.id,
+                ...d,
+                createdAt,
+                updatedAt,
+                messages: prev ? prev.messages || [] : []
+              };
+            })
+            .sort((a, b) => b.updatedAt - a.updatedAt);
 
-          if (newPatientMsg) {
-            emit("patient_message", { patientName: newPatientMsg, source: "cloud" });
-          } else {
-            emit("threads_synced", { source: "cloud" });
-          }
+          cloudState.lastSyncAt = Date.now();
+          if (newPatientMsg) emit("patient_message", { patientName: newPatientMsg, source: "cloud" });
+          else emit("threads_synced", { source: "cloud", count: memoryCache.threads.length });
           initialThreads = false;
         },
         (err) => {
-          console.warn("[Admin threads]", err && err.code, err && err.message);
-          emit("cloud_error", { error: fb.formatError(err) });
+          console.warn("[Admin threads error]", err && err.code, err && err.message);
+          emit("cloud_error", { error: "Chat inbox sync error: " + fb.formatError(err) });
         }
       )
     );
 
-    // 3. All Emergencies
+    // 3. All Emergencies (client-side sort guarantees zero hidden emergencies!)
     let initialEm = true;
     unsubs.push(
-      fb.db.collection("emergencies").orderBy("createdAt", "desc").onSnapshot(
+      fb.db.collection("emergencies").onSnapshot(
         (qs) => {
           const prevIds = new Set(memoryCache.emergencies.map((e) => e.id));
           let added = null;
-          memoryCache.emergencies = qs.docs.map((d) => {
-            const item = { id: d.id, ...d.data() };
-            if (!initialEm && !prevIds.has(item.id) && item.status === "pending") {
-              added = item;
-            }
-            return item;
-          });
+          memoryCache.emergencies = qs.docs
+            .map((d) => {
+              const ed = d.data();
+              const item = {
+                id: d.id,
+                ...ed,
+                createdAt: toMs(ed.createdAt),
+                updatedAt: toMs(ed.updatedAt)
+              };
+              if (!initialEm && !prevIds.has(item.id) && item.status === "pending") {
+                added = item;
+              }
+              return item;
+            })
+            .sort((a, b) => b.createdAt - a.createdAt);
+
+          cloudState.lastSyncAt = Date.now();
           if (added) emit("emergency_created", { emergency: added, source: "cloud" });
-          else emit("emergencies_synced", { source: "cloud" });
+          else emit("emergencies_synced", { source: "cloud", count: memoryCache.emergencies.length });
           initialEm = false;
         },
-        (err) => console.warn("[Admin emergencies]", err && err.code)
+        (err) => {
+          console.warn("[Admin emergencies error]", err && err.code, err && err.message);
+          emit("cloud_error", { error: "Emergency alerts sync error: " + fb.formatError(err) });
+        }
       )
     );
 
@@ -481,7 +554,7 @@
 
   function enableLocalDemoMode() {
     clearCloudListeners();
-    cloudState = { mode: "local", reason: "Local Demo Preview Mode", uid: null, isAdmin: false };
+    cloudState = { mode: "local", reason: "Local Demo Preview Mode", errorCode: "", uid: null, isAdmin: false, lastSyncAt: 0 };
     memoryCache = loadLocal();
     emit("cloud_status", cloudState);
   }
@@ -494,17 +567,28 @@
     const clean = { ...partial };
     if (clean.managerWhatsapp) clean.managerWhatsapp = formatPhoneDigits(clean.managerWhatsapp);
     const cur = getDbSnapshot();
-    cur.settings = { ...cur.settings, ...clean, updatedAt: Date.now() };
-    delete cur.settings.adminPin;
+    const allowed = {
+      hospitalName: clean.hospitalName || cur.settings.hospitalName || "Al-Rahman Hospital",
+      managerWhatsapp: clean.managerWhatsapp || cur.settings.managerWhatsapp || "918318675558",
+      primaryPhone: clean.primaryPhone || cur.settings.primaryPhone || "+91 83186 75558",
+      altPhone1: clean.altPhone1 !== undefined ? clean.altPhone1 : (cur.settings.altPhone1 || ""),
+      altPhone2: clean.altPhone2 !== undefined ? clean.altPhone2 : (cur.settings.altPhone2 || ""),
+      noticeBannerEn: clean.noticeBannerEn !== undefined ? clean.noticeBannerEn : (cur.settings.noticeBannerEn || ""),
+      noticeBannerHi: clean.noticeBannerHi !== undefined ? clean.noticeBannerHi : (cur.settings.noticeBannerHi || ""),
+      showNotice: typeof clean.showNotice === "boolean" ? clean.showNotice : (cur.settings.showNotice !== false),
+      soundEnabled: typeof clean.soundEnabled === "boolean" ? clean.soundEnabled : (cur.settings.soundEnabled !== false),
+      updatedAt: Date.now()
+    };
+    cur.settings = allowed;
 
     const fb = FB();
     if (cloudState.mode === "cloud" && cloudState.isAdmin && fb && fb.isReady()) {
-      await fb.db.collection("settings").doc("public").set(cur.settings, { merge: true });
+      await fb.db.collection("settings").doc("public").set(allowed, { merge: false });
       emit("settings_updated", { source: "cloud" });
-      return cur.settings;
+      return allowed;
     }
     save(cur, { type: "settings_updated" });
-    return cur.settings;
+    return allowed;
   }
 
   function getActivePatientThreadId() {
@@ -517,23 +601,49 @@
     if (id && cloudState.mode === "cloud") watchActivePatientThread();
   }
 
+  /**
+   * Guaranteed patient message writer:
+   * - Always awaits Anonymous Auth initialization first (no race!)
+   * - Auto-recovers if old local threadId doesn't exist in Firestore
+   * - Uses atomic writeBatch for new thread + first message
+   * - Returns explicit { synced: "cloud" | "local", reason }
+   */
   async function createOrAppendPatientMessage({ patientName, phone, topic, text, threadId }) {
-    const now = Date.now();
     const cleanText = String(text || "").trim().slice(0, 3000);
-    if (!cleanText) throw new Error("Message cannot be empty");
+    if (!cleanText) throw new Error("Please enter a message.");
+    const now = Date.now();
+
+    // Wait for Firebase patient auth to finish (retry once if previously failed)
+    await initPatientCloud(cloudState.mode !== "cloud");
 
     const fb = FB();
     if (cloudState.mode === "cloud" && fb && fb.isReady() && cloudState.uid) {
       let tid = threadId || getActivePatientThreadId();
-      const isNew = !tid;
-      if (isNew) tid = uid("THR");
+      let canUpdateExisting = false;
 
-      const tRef = fb.db.collection("chat_threads").doc(tid);
-      const cur = getDbSnapshot();
-      const existing = cur.threads.find((t) => t.id === tid);
+      if (tid) {
+        try {
+          const snap = await fb.db.collection("chat_threads").doc(tid).get();
+          if (snap.exists && snap.data().ownerUid === cloudState.uid) {
+            canUpdateExisting = true;
+          } else {
+            tid = null;
+            localStorage.removeItem(PATIENT_THREAD_KEY);
+          }
+        } catch (err) {
+          tid = null;
+          localStorage.removeItem(PATIENT_THREAD_KEY);
+        }
+      }
 
-      if (isNew) {
-        const docData = {
+      if (!canUpdateExisting) {
+        // Atomic batch: create chat_thread + first message simultaneously!
+        tid = uid("THR");
+        const msgId = uid("MSG");
+        const tRef = fb.db.collection("chat_threads").doc(tid);
+        const mRef = tRef.collection("messages").doc(msgId);
+
+        const threadData = {
           ownerUid: cloudState.uid,
           patientName: String(patientName || "Website Visitor").trim().slice(0, 120),
           phone: String(phone || "").trim().slice(0, 30),
@@ -546,11 +656,26 @@
           createdAt: now,
           updatedAt: now
         };
-        await tRef.set(docData);
+        const msgData = {
+          sender: "patient",
+          senderUid: cloudState.uid,
+          text: cleanText,
+          timestamp: now
+        };
+
+        const batch = fb.db.batch();
+        batch.set(tRef, threadData);
+        batch.set(mRef, msgData);
+        await batch.commit();
+
+        setActivePatientThreadId(tid);
+        return { synced: "cloud", thread: { id: tid, ...threadData }, msg: { id: msgId, ...msgData } };
       } else {
+        const tRef = fb.db.collection("chat_threads").doc(tid);
+        const msgId = uid("MSG");
         const inc = window.firebase && window.firebase.firestore && window.firebase.firestore.FieldValue
           ? window.firebase.firestore.FieldValue.increment(1)
-          : ((existing && existing.unreadAdmin) || 0) + 1;
+          : 1;
         const updateData = {
           status: "open",
           unreadAdmin: inc,
@@ -560,22 +685,24 @@
         if (patientName) updateData.patientName = String(patientName).trim().slice(0, 120);
         if (phone) updateData.phone = String(phone).trim().slice(0, 30);
         if (topic) updateData.topic = String(topic).trim().slice(0, 120);
-        await tRef.update(updateData);
-      }
 
-      const msgId = uid("MSG");
-      const msgData = {
-        sender: "patient",
-        senderUid: cloudState.uid,
-        text: cleanText,
-        timestamp: now
-      };
-      await tRef.collection("messages").doc(msgId).set(msgData);
-      setActivePatientThreadId(tid);
-      return { thread: { id: tid }, msg: { id: msgId, ...msgData } };
+        const msgData = {
+          sender: "patient",
+          senderUid: cloudState.uid,
+          text: cleanText,
+          timestamp: now
+        };
+
+        const batch = fb.db.batch();
+        batch.update(tRef, updateData);
+        batch.set(tRef.collection("messages").doc(msgId), msgData);
+        await batch.commit();
+
+        return { synced: "cloud", thread: { id: tid }, msg: { id: msgId, ...msgData } };
+      }
     }
 
-    // Local fallback
+    // Honest local fallback (only reached if Firebase Anonymous Auth is disabled or offline)
     const db = getDbSnapshot();
     let thread = threadId ? db.threads.find((t) => t.id === threadId) : null;
     if (!thread) {
@@ -609,7 +736,7 @@
     db.threads = [thread, ...db.threads.filter((t) => t.id !== thread.id)];
     setActivePatientThreadId(thread.id);
     save(db, { type: "patient_message", threadId: thread.id, patientName: thread.patientName });
-    return { thread, msg };
+    return { synced: "local", reason: cloudState.reason, thread, msg };
   }
 
   async function sendAdminReply(threadId, text) {
@@ -620,25 +747,26 @@
     const fb = FB();
     if (cloudState.mode === "cloud" && cloudState.isAdmin && fb && fb.isReady()) {
       const tRef = fb.db.collection("chat_threads").doc(threadId);
-      const existing = memoryCache.threads.find((t) => t.id === threadId);
       const msgId = uid("ADM");
-      await tRef.collection("messages").doc(msgId).set({
+      const inc = window.firebase && window.firebase.firestore && window.firebase.firestore.FieldValue
+        ? window.firebase.firestore.FieldValue.increment(1)
+        : 1;
+      const batch = fb.db.batch();
+      batch.set(tRef.collection("messages").doc(msgId), {
         sender: "admin",
         senderUid: cloudState.uid,
         text: cleanText,
         timestamp: now
       });
-      const inc = window.firebase && window.firebase.firestore && window.firebase.firestore.FieldValue
-        ? window.firebase.firestore.FieldValue.increment(1)
-        : ((existing && existing.unreadPatient) || 0) + 1;
-      await tRef.update({
+      batch.update(tRef, {
         unreadAdmin: 0,
         unreadPatient: inc,
         lastMessage: cleanText.slice(0, 2000),
         status: "open",
         updatedAt: now
       });
-      return { threadId, msgId };
+      await batch.commit();
+      return { synced: "cloud", threadId, msgId };
     }
 
     const db = getDbSnapshot();
@@ -653,7 +781,7 @@
     thread.updatedAt = now;
     db.threads = [thread, ...db.threads.filter((t) => t.id !== thread.id)];
     save(db, { type: "admin_reply", threadId });
-    return { thread, msg };
+    return { synced: "local", thread, msg };
   }
 
   async function markThreadRead(threadId, role) {
@@ -668,7 +796,6 @@
       }
       return;
     }
-
     const db = getDbSnapshot();
     const thread = db.threads.find((t) => t.id === threadId);
     if (!thread) return;
@@ -714,6 +841,8 @@
 
   async function createEmergencyRequest(payload) {
     const now = Date.now();
+    await initPatientCloud(cloudState.mode !== "cloud");
+
     const req = {
       id: uid("EMG"),
       ownerUid: cloudState.uid || "local",
@@ -737,13 +866,13 @@
       const { id, ...docData } = req;
       await fb.db.collection("emergencies").doc(id).set(docData);
       watchActivePatientEmergency(id);
-      return req;
+      return { ...req, synced: "cloud" };
     }
 
     const db = getDbSnapshot();
     db.emergencies.unshift(req);
     save(db, { type: "emergency_created", emergencyId: req.id, emergency: req });
-    return req;
+    return { ...req, synced: "local", reason: cloudState.reason };
   }
 
   async function updateEmergencyStatus(emergencyId, status) {
@@ -778,22 +907,23 @@
       return;
     }
     const sample = seedDatabase();
-    await fb.db.collection("settings").doc("public").set({ ...sample.settings, updatedAt: Date.now() }, { merge: true });
+    await fb.db.collection("settings").doc("public").set({ ...sample.settings, updatedAt: Date.now() }, { merge: false });
     for (const t of sample.threads) {
       const { id, messages, ...tData } = t;
       tData.ownerUid = cloudState.uid;
-      await fb.db.collection("chat_threads").doc(id).set(tData, { merge: true });
+      tData.status = "open";
+      await fb.db.collection("chat_threads").doc(id).set(tData, { merge: false });
       for (const m of messages) {
         const { id: mid, ...mData } = m;
-        mData.senderUid = m.sender === "admin" ? cloudState.uid : cloudState.uid;
-        await fb.db.collection("chat_threads").doc(id).collection("messages").doc(mid).set(mData, { merge: true });
+        mData.senderUid = cloudState.uid;
+        await fb.db.collection("chat_threads").doc(id).collection("messages").doc(mid).set(mData, { merge: false });
       }
     }
     for (const em of sample.emergencies) {
       const { id, ...emData } = em;
       emData.ownerUid = cloudState.uid;
       emData.status = "pending";
-      await fb.db.collection("emergencies").doc(id).set(emData, { merge: true });
+      await fb.db.collection("emergencies").doc(id).set(emData, { merge: false });
     }
   }
 
@@ -803,10 +933,7 @@
   }
 
   function buildEmergencyWhatsappText(req) {
-    const timeStr = new Date(req.createdAt).toLocaleString("en-IN", {
-      dateStyle: "medium",
-      timeStyle: "short"
-    });
+    const timeStr = new Date(toMs(req.createdAt)).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
     const lines = [
       "🚨 *URGENT HOSPITAL EMERGENCY ALERT*",
       "🏥 *Al-Rahman Hospital, Balrampur*",
@@ -862,45 +989,27 @@
     return seeded;
   }
 
-  function clearMessagesAndEmergencies() {
-    const db = getDbSnapshot();
-    db.threads = [];
-    db.emergencies = [];
-    save(db, { type: "cleared" });
-    return db;
-  }
-
   function exportBackup() {
     return JSON.stringify(getDbSnapshot(), null, 2);
   }
 
-  function importBackup(jsonText) {
-    const parsed = JSON.parse(jsonText);
-    if (!parsed || typeof parsed !== "object" || !parsed.settings) {
-      throw new Error("Invalid backup file format");
-    }
-    parsed.threads = Array.isArray(parsed.threads) ? parsed.threads : [];
-    parsed.emergencies = Array.isArray(parsed.emergencies) ? parsed.emergencies : [];
-    save(parsed, { type: "imported" });
-    return parsed;
-  }
-
   function formatRelativeTime(ts) {
-    const diff = Date.now() - ts;
+    const diff = Date.now() - toMs(ts);
     const sec = Math.floor(diff / 1000);
     if (sec < 45) return "Just now";
     const min = Math.floor(sec / 60);
     if (min < 60) return `${min}m ago`;
     const hr = Math.floor(min / 60);
     if (hr < 24) return `${hr}h ago`;
-    return new Date(ts).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+    return new Date(toMs(ts)).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
   }
 
   function formatClock(ts) {
-    return new Date(ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+    return new Date(toMs(ts)).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
   }
 
   window.AlRahmanStore = {
+    toMs,
     load,
     save,
     subscribe,
@@ -926,9 +1035,7 @@
     formatPhoneDigits,
     playAlertTone,
     resetDemoData,
-    clearMessagesAndEmergencies,
     exportBackup,
-    importBackup,
     formatRelativeTime,
     formatClock
   };
