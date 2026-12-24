@@ -499,3 +499,192 @@ button, input, select, textarea {
     top: 68px;
   }
 }
+
+/* ============================================================
+   PREMIUM SMOOTH MOTION SYSTEM (Both Main & Admin Websites)
+   ============================================================ */
+:root {
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Top Scroll Progress Line */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 3px;
+  width: 0%;
+  background: linear-gradient(90deg, var(--teal-500), #06b6d4, var(--navy-900));
+  z-index: 999;
+  transition: width 0.08s linear;
+  pointer-events: none;
+}
+
+/* Smooth Header Entrance */
+.site-header {
+  animation: headerSlideDown 0.55s var(--ease-spring) both;
+}
+@keyframes headerSlideDown {
+  from { opacity: 0; transform: translateY(-14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Premium Scroll Reveal */
+.reveal {
+  opacity: 0;
+  transform: translateY(24px);
+  transition: opacity 0.72s var(--ease-spring), transform 0.72s var(--ease-spring);
+  will-change: opacity, transform;
+}
+.reveal.in-view {
+  opacity: 1;
+  transform: translateY(0);
+}
+.reveal-scale {
+  opacity: 0;
+  transform: scale(0.95) translateY(16px);
+  transition: opacity 0.75s var(--ease-spring), transform 0.75s var(--ease-spring);
+}
+.reveal-scale.in-view {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+}
+.stagger-1 { transition-delay: 0.06s; }
+.stagger-2 { transition-delay: 0.12s; }
+.stagger-3 { transition-delay: 0.18s; }
+.stagger-4 { transition-delay: 0.24s; }
+.stagger-5 { transition-delay: 0.30s; }
+.stagger-6 { transition-delay: 0.36s; }
+
+/* Ambient Float for Hero Cards */
+@keyframes floatSlow {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-9px); }
+}
+.fc-top {
+  animation: floatSlow 4.8s ease-in-out infinite;
+}
+.fc-bottom {
+  animation: floatSlow 5.4s ease-in-out 0.8s infinite;
+}
+
+/* Hero Ambient Soft Glow */
+@keyframes auroraShift {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+/* Luxury Sheen Hover on Primary Buttons */
+.btn {
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.22s var(--ease-spring), box-shadow 0.26s var(--ease-spring), background 0.22s ease;
+}
+.btn::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 65%;
+  height: 100%;
+  background: linear-gradient(120deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: skewX(-20deg);
+  transition: left 0.55s var(--ease-spring);
+  pointer-events: none;
+}
+.btn:hover::after {
+  left: 140%;
+}
+.btn:hover {
+  transform: translateY(-2px);
+}
+.btn:active {
+  transform: scale(0.97);
+}
+
+/* Chat Bubble Pop-in & Typing Dots */
+@keyframes bubblePop {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.bubble, .msg-bubble {
+  animation: bubblePop 0.28s var(--ease-spring) both;
+}
+
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+}
+.typing-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--teal-600);
+  animation: dotBounce 1.2s infinite ease-in-out;
+}
+.typing-dots span:nth-child(2) { animation-delay: 0.16s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.32s; }
+@keyframes dotBounce {
+  0%, 80%, 100% { transform: scale(0.65); opacity: 0.45; }
+  40% { transform: scale(1.1); opacity: 1; }
+}
+
+/* Pulsing Emergency Border Glow (Admin) */
+@keyframes emergencyGlow {
+  0%, 100% { box-shadow: 0 2px 12px rgba(220, 38, 38, 0.12); }
+  50% { box-shadow: 0 8px 28px rgba(220, 38, 38, 0.28); }
+}
+.em-card.pending {
+  animation: emergencyGlow 2.4s ease-in-out infinite;
+}
+
+/* Smooth Cloud Status Pill */
+.cloud-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  border: 1px solid var(--teal-100);
+  background: var(--teal-50);
+  color: #0f766e;
+}
+.cloud-banner.warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+  cursor: pointer;
+}
+
+/* Subtle Pulse on Live Chat FAB */
+@keyframes pulseTeal {
+  0% { box-shadow: 0 10px 26px rgba(6, 48, 66, 0.28), 0 0 0 0 rgba(13, 148, 136, 0.55); }
+  70% { box-shadow: 0 10px 26px rgba(6, 48, 66, 0.28), 0 0 0 10px rgba(13, 148, 136, 0); }
+  100% { box-shadow: 0 10px 26px rgba(6, 48, 66, 0.28), 0 0 0 0 rgba(13, 148, 136, 0); }
+}
+
+/* View Pane Smooth Fade (Admin) */
+@keyframes viewFadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.view-pane.active {
+  animation: viewFadeIn 0.35s var(--ease-spring) both;
+}
+
+/* Respect Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .reveal-scale {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
