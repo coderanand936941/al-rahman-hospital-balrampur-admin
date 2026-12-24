@@ -369,6 +369,8 @@
           <span id="subHeaderText" style="font-size:0.84rem;color:var(--text-muted);">Real-time Cloud Firestore inbox synced across all devices</span>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost btn-sm" id="testSoundBtn" title="Test audio alert">🔔 Test Sound</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="exportCsvBtn" title="Export logs as CSV">📊 Export CSV</button>
           <button type="button" class="btn btn-ghost btn-sm" id="forceRefreshBtn">🔄 Refresh</button>
           <div class="sync-pill" id="syncPill">
             <span class="notice-dot"></span> <span id="syncPillText">Connecting...</span>
@@ -831,20 +833,36 @@
         box.innerHTML = list.map((em) => {
           const digits = Store.formatPhoneDigits(em.phone);
           const waLink = Store.buildWhatsappUrl(managerWa, Store.buildEmergencyWhatsappText(em));
+          const isLive = Boolean(em.liveTracking && typeof em.gpsLat === "number" && typeof em.gpsLng === "number");
+          const hasCoords = typeof em.gpsLat === "number" && typeof em.gpsLng === "number";
+          const isGoogle = em.authProvider === "google" || Boolean(em.callerEmail);
           return `
             <article class="em-card ${em.status}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <strong style="color:var(--navy-900);font-size:1rem;">🚨 ${esc(em.type)}</strong>
-                <span class="status-chip ${em.status}">${em.status}</span>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  ${isLive ? `<span style="display:inline-flex;align-items:center;gap:5px;font-size:0.68rem;font-weight:800;background:#dcfce7;color:#166534;padding:3px 9px;border-radius:999px;"><span class="notice-dot" style="width:6px;height:6px;"></span> LIVE GPS</span>` : ""}
+                  <span class="status-chip ${em.status}">${em.status}</span>
+                </div>
               </div>
+              ${isGoogle ? `
+                <div style="display:flex;align-items:center;gap:9px;background:#f0fdf4;border:1px solid #bbf7d0;padding:8px 10px;border-radius:12px;">
+                  ${em.callerPhotoUrl ? `<img src="${esc(em.callerPhotoUrl)}" alt="" style="width:28px;height:28px;border-radius:999px;object-fit:cover;" referrerpolicy="no-referrer" />` : `<span>✅</span>`}
+                  <div style="font-size:0.76rem;color:#14532d;">
+                    <strong>Google Verified: ${esc(em.callerDisplayName || em.callerEmail)}</strong><br/>
+                    <span>${esc(em.callerEmail || "")}</span>
+                  </div>
+                </div>` : ""}
               <div style="font-size:0.86rem;color:var(--text);">
                 <strong>Patient:</strong> ${esc(em.patientName)} (${esc(em.phone)})<br/>
                 <strong>Priority:</strong> ${esc(em.priority)} • <strong>ID:</strong> <code>${esc(em.id)}</code><br/>
                 <strong>Pickup:</strong> ${esc(em.address || "Not specified")}<br/>
                 ${em.notes ? `<strong>Notes:</strong> ${esc(em.notes)}<br/>` : ""}
-                <span style="font-size:0.76rem;color:var(--text-muted);">${new Date(em.createdAt).toLocaleString("en-IN")}</span>
+                <span style="font-size:0.76rem;color:var(--text-muted);">Submitted: ${new Date(Store.toMs(em.createdAt)).toLocaleString("en-IN")}</span>
+                ${hasCoords ? `<br/><span style="font-size:0.76rem;color:#0f766e;font-weight:700;">📍 GPS: ${em.gpsLat}, ${em.gpsLng}${em.gpsAccuracy ? ` (±${em.gpsAccuracy}m)` : ""}${em.locationUpdatedAt ? ` • Updated ${Store.formatRelativeTime(em.locationUpdatedAt)}` : ""}</span>` : ""}
               </div>
-              ${em.mapsUrl ? `<a href="${em.mapsUrl}" target="_blank" rel="noopener" style="font-size:0.8rem;font-weight:700;color:var(--teal-600);">🗺️ Open Live Patient GPS Pin ↗</a>` : ""}
+              ${hasCoords ? `<iframe style="width:100%;height:150px;border:0;border-radius:12px;background:#eef4f7;" loading="lazy" title="Live patient GPS" src="https://maps.google.com/maps?q=${em.gpsLat},${em.gpsLng}&z=16&output=embed"></iframe>` : ""}
+              ${em.mapsUrl ? `<a href="${em.mapsUrl}" target="_blank" rel="noopener" style="font-size:0.8rem;font-weight:700;color:var(--teal-600);">🗺️ Open Full Google Maps Navigation ↗</a>` : ""}
               <div style="display:flex;flex-wrap:wrap;gap:7px;padding-top:8px;border-top:1px solid var(--sky-50);">
                 ${em.status === "pending" ? `<button type="button" class="btn btn-sm" style="background:#f59e0b;color:#fff;" data-em-status="dispatched" data-em-id="${em.id}">🚑 Mark Dispatched</button>` : ""}
                 ${em.status !== "completed" ? `<button type="button" class="btn btn-teal btn-sm" data-em-status="completed" data-em-id="${em.id}">✓ Mark Completed</button>` : ""}
@@ -926,6 +944,26 @@
         renderChatPane();
         renderEmergencies();
       }
+
+      document.getElementById("testSoundBtn").addEventListener("click", () => {
+        Store.playAlertTone("emergency");
+        showToast("Emergency siren test played!", "");
+      });
+
+      document.getElementById("exportCsvBtn").addEventListener("click", () => {
+        const db = Store.load();
+        const csvEsc = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+        const rows = [["RecordType","ID","Name","Phone","TopicOrType","Status","Priority","AddressOrLastMessage","Email","GPS_Lat","GPS_Lng","MapsURL","Updated"]];
+        (db.emergencies || []).forEach((e) => rows.push(["Emergency", e.id, e.patientName, e.phone, e.type, e.status, e.priority, e.address, e.callerEmail || "", e.gpsLat ?? "", e.gpsLng ?? "", e.mapsUrl || "", new Date(Store.toMs(e.updatedAt)).toISOString()]));
+        (db.threads || []).forEach((t) => rows.push(["Chat", t.id, t.patientName, t.phone, t.topic, t.status, "", t.lastMessage || "", "", "", "", "", new Date(Store.toMs(t.updatedAt)).toISOString()]));
+        const csv = rows.map((r) => r.map(csvEsc).join(",")).join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "al-rahman-hospital-records.csv";
+        a.click();
+        showToast("CSV exported!", "success");
+      });
 
       document.getElementById("forceRefreshBtn").addEventListener("click", () => {
         const user = FB && FB.auth ? FB.auth.currentUser : null;
