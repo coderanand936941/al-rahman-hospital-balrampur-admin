@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Portal — Al-Rahman Hospital, Balrampur (Live Firebase Command Desk)</title>
+  <link rel="stylesheet" href="shared/styles.css" />
+  <style>
+    body { background: #eef4f7; min-height: 100vh; }
+
+    /* Auth Gate */
+    .gate-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 500;
+      background: radial-gradient(circle at 20% 20%, #0a465f, #041e2b 72%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      overflow-y: auto;
+    }
+    .gate-overlay.hidden { display: none; }
+    .gate-card {
+      background: #fff;
+      border-radius: 24px;
+      padding: 34px 30px;
+      width: min(460px, 100%);
+      box-shadow: 0 32px 80px rgba(0, 0, 0, 0.35);
+      text-align: center;
+    }
+    .gate-card h1 { margin: 14px 0 6px; font-size: 1.45rem; color: var(--navy-900); }
+    .gate-card p { margin: 0 0 18px; color: var(--text-muted); font-size: 0.88rem; }
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: var(--sky-50);
+      padding: 4px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+    }
+    .auth-tab {
+      border: none;
+      background: transparent;
+      padding: 8px;
+      border-radius: 9px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .auth-tab.active { background: #fff; color: var(--navy-900); box-shadow: var(--shadow-sm); }
+    .uid-box {
+      background: var(--sky-50);
+      border: 1px dashed var(--teal-600);
+      border-radius: 12px;
+      padding: 12px;
+      font-family: ui-monospace, monospace;
+      font-size: 0.78rem;
+      word-break: break-all;
+      color: var(--navy-900);
+      margin: 12px 0;
+    }
+    .setup-steps {
+      text-align: left;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin: 12px 0 16px;
+      line-height: 1.55;
+    }
+
+    /* Admin Shell */
+    .admin-shell { display: grid; grid-template-columns: 252px 1fr; min-height: 100vh; }
+    .sidebar {
+      background: var(--navy-950);
+      color: #cfe5ee;
+      display: flex;
+      flex-direction: column;
+      padding: 22px 16px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+    .side-brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 4px 8px 20px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      margin-bottom: 18px;
+    }
+    .side-brand strong { display: block; color: #fff; font-size: 0.98rem; line-height: 1.15; }
+    .side-brand span { font-size: 0.72rem; color: #88b3c3; }
+    .nav-btn {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: #b7d3de;
+      font-size: 0.9rem;
+      font-weight: 700;
+      padding: 12px 14px;
+      border-radius: 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 5px;
+      text-align: left;
+      transition: background 0.16s, color 0.16s;
+    }
+    .nav-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+    .nav-btn.active { background: var(--teal-600); color: #fff; }
+    .nav-badge {
+      background: var(--red-600);
+      color: #fff;
+      font-size: 0.72rem;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 999px;
+      display: none;
+    }
+    .nav-badge.show { display: inline-block; }
+    .side-footer {
+      margin-top: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      padding-top: 16px;
+    }
+    .side-link {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: #9ec4d2;
+      padding: 8px 10px;
+      border-radius: 10px;
+    }
+    .side-link:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+
+    .main-area { padding: 24px 28px; display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+    .top-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+    .top-bar h2 { margin: 0; font-size: 1.45rem; color: var(--navy-900); }
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: #fff;
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #0f766e;
+    }
+    .sync-pill.demo { color: #b45309; background: #fffbeb; border-color: #fde68a; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    .kpi-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-label { font-size: 0.76rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-val { font-size: 1.9rem; font-weight: 800; color: var(--navy-900); line-height: 1.2; margin-top: 4px; }
+    .kpi-card.urgent .kpi-val { color: var(--red-600); }
+    .kpi-card.teal .kpi-val { color: var(--teal-600); }
+
+    .view-pane { display: none; }
+    .view-pane.active { display: block; }
+
+    .inbox-shell {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      box-shadow: var(--shadow-sm);
+      display: grid;
+      grid-template-columns: 330px 1fr;
+      height: calc(100vh - 230px);
+      min-height: 500px;
+      overflow: hidden;
+    }
+    .thread-col { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+    .thread-search { padding: 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+    .thread-search input { width: 100%; padding: 10px 13px; border-radius: 11px; border: 1.5px solid var(--border); font-size: 0.86rem; outline: none; }
+    .filter-chips { display: flex; gap: 6px; }
+    .f-chip {
+      flex: 1; border: 1px solid var(--border); background: var(--bg); color: var(--text-muted);
+      font-size: 0.74rem; font-weight: 700; padding: 5px 8px; border-radius: 8px; cursor: pointer;
+    }
+    .f-chip.active { background: var(--navy-900); border-color: var(--navy-900); color: #fff; }
+    .thread-list { flex: 1; overflow-y: auto; }
+    .thread-item {
+      padding: 14px 16px; border-bottom: 1px solid #f0f5f7; cursor: pointer;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .thread-item:hover { background: var(--sky-50); }
+    .thread-item.active { background: var(--teal-50); border-left: 4px solid var(--teal-600); }
+    .ti-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .ti-name { font-weight: 800; font-size: 0.9rem; color: var(--navy-900); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ti-time { font-size: 0.72rem; color: var(--text-muted); flex-shrink: 0; }
+    .ti-preview { font-size: 0.8rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ti-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 3px; }
+    .topic-tag { font-size: 0.68rem; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--sky-50); color: var(--navy-900); }
+    .unread-pill { background: var(--red-600); color: #fff; font-size: 0.68rem; font-weight: 800; padding: 1px 7px; border-radius: 999px; }
+
+    .chat-col { display: flex; flex-direction: column; min-height: 0; background: #f6fafb; }
+    .chat-header {
+      background: #fff; border-bottom: 1px solid var(--border); padding: 14px 20px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .chat-messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+    .msg-bubble { max-width: 74%; padding: 12px 15px; border-radius: 16px; font-size: 0.9rem; line-height: 1.5; }
+    .msg-bubble.patient { align-self: flex-start; background: #fff; border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+    .msg-bubble.admin { align-self: flex-end; background: var(--navy-900); color: #fff; border-bottom-right-radius: 4px; }
+    .msg-time { display: block; font-size: 0.68rem; opacity: 0.65; margin-top: 5px; }
+    .quick-replies { background: #fff; border-top: 1px solid var(--border); padding: 8px 16px; display: flex; gap: 7px; overflow-x: auto; }
+    .qr-btn {
+      flex-shrink: 0; border: 1px solid var(--teal-100); background: var(--teal-50); color: #0f766e;
+      font-size: 0.75rem; font-weight: 700; padding: 6px 11px; border-radius: 999px; cursor: pointer;
+    }
+    .chat-composer { background: #fff; border-top: 1px solid var(--border); padding: 12px 16px; display: flex; gap: 10px; }
+    .chat-composer input { flex: 1; padding: 12px 16px; border-radius: 999px; border: 1.5px solid var(--border); font-size: 0.92rem; outline: none; }
+
+    .em-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+    .em-card {
+      background: #fff; border: 1px solid var(--border); border-left: 5px solid var(--red-600);
+      border-radius: 18px; padding: 20px; box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: 10px;
+    }
+    .em-card.dispatched { border-left-color: #f59e0b; }
+    .em-card.completed { border-left-color: #16a34a; opacity: 0.88; }
+    .status-chip { font-size: 0.72rem; font-weight: 800; text-transform: uppercase; padding: 4px 10px; border-radius: 999px; }
+    .status-chip.pending { background: #fee2e2; color: #b91c1c; }
+    .status-chip.dispatched { background: #fef3c7; color: #b45309; }
+    .status-chip.completed { background: #dcfce7; color: #15803d; }
+
+    .settings-card {
+      background: #fff; border: 1px solid var(--border); border-radius: 22px;
+      padding: 28px; max-width: 820px; box-shadow: var(--shadow-sm);
+    }
+    .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+
+    @media (max-width: 980px) {
+      .admin-shell { grid-template-columns: 1fr; }
+      .sidebar { height: auto; position: relative; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .side-brand { border-bottom: none; margin-bottom: 0; padding: 0; margin-right: auto; }
+      .nav-btn { width: auto; margin-bottom: 0; }
+      .side-footer { display: none; }
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .inbox-shell { grid-template-columns: 1fr; height: auto; }
+      .thread-col { max-height: 280px; border-right: none; border-bottom: 1px solid var(--border); }
+      .chat-col { min-height: 430px; }
+      .settings-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .main-area { padding: 16px; }
+      .em-cards { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Firebase Auth & Admin UID Onboarding Gate -->
+  <div class="gate-overlay" id="gateOverlay">
+    <!-- Login / Sign Up Panel -->
+    <div class="gate-card" id="authLoginPanel">
+      <div class="brand-mark" style="margin:0 auto;width:54px;height:54px;font-size:1.4rem;">+</div>
+      <h1>Al-Rahman Admin Portal</h1>
+      <p>Sign in with Firebase Auth (<strong>spsir-6f634</strong>) to view live patient chats & emergency alerts from every device.</p>
+
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" data-authmode="login">Sign In</button>
+        <button type="button" class="auth-tab" data-authmode="signup">Create Account</button>
+      </div>
+
+      <form id="authForm" style="display:flex;flex-direction:column;gap:12px;text-align:left;">
+        <div class="field">
+          <label for="authEmail">Admin Email</label>
+          <input id="authEmail" type="email" required placeholder="admin@alrahmanhospital.com" />
+        </div>
+        <div class="field">
+          <label for="authPassword">Password</label>
+          <input id="authPassword" type="password" required minlength="6" placeholder="Minimum 6 characters" />
+        </div>
+        <div id="authErr" style="color:var(--red-600);font-size:0.8rem;font-weight:700;min-height:16px;"></div>
+        <button type="submit" class="btn btn-primary btn-lg" id="authSubmitBtn">Sign In to Admin</button>
+      </form>
+
+      <div style="margin:12px 0;font-size:0.78rem;color:var(--text-muted);">— OR —</div>
+      <button type="button" class="btn btn-ghost" id="googleSignInBtn" style="width:100%;">
+        Continue with Google
+      </button>
+
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+        <button type="button" class="btn btn-sm" id="demoPreviewBtn" style="background:#fffbeb;color:#b45309;border-color:#fde68a;">
+          Preview Dashboard (Local Demo Mode)
+        </button>
+        <a href="https://coderanand936941.github.io/al-rahman-hospital-balrampur/" style="font-size:0.82rem;color:var(--teal-600);font-weight:700;">← Back to Hospital Website</a>
+      </div>
+    </div>
+
+    <!-- UID Admin Promotion Panel (shown after login if /admins/{uid} doc doesn't exist yet) -->
+    <div class="gate-card" id="adminVerifyPanel" style="display:none;">
+      <div class="brand-mark" style="margin:0 auto;width:54px;height:54px;background:linear-gradient(135deg,#d97706,#b45309);">🔐</div>
+      <h1>One-Time Admin Verification</h1>
+      <p>Signed in as <strong id="signedInEmail"></strong>. Add your UID below to Firestore <code>admins</code> collection once:</p>
+      <div class="uid-box" id="userUidDisplay">...</div>
+      <button type="button" class="btn btn-teal btn-sm" id="copyUidBtn" style="width:100%;">📋 Copy My UID</button>
+
+      <div class="setup-steps">
+        <strong>Firebase Console (<code>spsir-6f634</code>):</strong><br/>
+        1. Open <strong>Firestore Database</strong> → Create collection <code>admins</code>.<br/>
+        2. Set <strong>Document ID</strong> = your copied UID above.<br/>
+        3. Add field <code>role</code> (string) = <code>admin</code> and Save.<br/>
+        4. Click <strong>Re-check Admin Access</strong> below.
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button type="button" class="btn btn-primary" id="recheckAdminBtn">✓ Re-check Admin Access</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="demoFromVerifyBtn">Preview Local Demo Instead</button>
+        <button type="button" class="btn btn-sm" id="signOutFromVerifyBtn" style="background:var(--red-50);color:var(--red-700);">Sign Out</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dashboard Shell -->
+  <div class="admin-shell">
+    <aside class="sidebar">
+      <div class="side-brand">
+        <div class="brand-mark" style="width:38px;height:38px;font-size:1.1rem;">+</div>
+        <div>
+          <strong>Al-Rahman Admin</strong>
+          <span>Firebase: spsir-6f634</span>
+        </div>
+      </div>
+
+      <button type="button" class="nav-btn active" data-view="chats">
+        <span>💬 Live Patient Chats</span>
+        <span class="nav-badge" id="badgeChats">0</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="emergencies">
+        <span>🚨 Emergency Alerts</span>
+        <span class="nav-badge" id="badgeEmerg">0</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="settings">
+        <span>⚙️ Settings & Firebase</span>
+      </button>
+
+      <div class="side-footer">
+        <a href="https://coderanand936941.github.io/al-rahman-hospital-balrampur/" target="_blank" rel="noopener" class="side-link">🌐 Main Hospital Site ↗</a>
+        <a href="https://coderanand936941.github.io/al-rahman-hospital-balrampur/emergency.html" target="_blank" rel="noopener" class="side-link">🚨 Emergency Page ↗</a>
+        <button type="button" id="signOutBtn" class="side-link" style="border:none;background:none;cursor:pointer;text-align:left;">🚪 Sign Out / Lock</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <div class="top-bar">
+        <div>
+          <h2 id="viewTitle">Live Patient Chats</h2>
+          <span id="subHeaderText" style="font-size:0.84rem;color:var(--text-muted);">Real-time Cloud Firestore inbox synced across all devices</span>
+        </div>
+        <div class="sync-pill" id="syncPill">
+          <span class="notice-dot"></span> <span id="syncPillText">Connecting...</span>
+        </div>
+      </div>
+
+      <section class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Total Chats</div><div class="kpi-val" id="kpiTotalChats">0</div></div>
+        <div class="kpi-card teal"><div class="kpi-label">Unread Messages</div><div class="kpi-val" id="kpiUnread">0</div></div>
+        <div class="kpi-card urgent"><div class="kpi-label">Pending Emergencies</div><div class="kpi-val" id="kpiPendingEm">0</div></div>
+        <div class="kpi-card"><div class="kpi-label">All Emergency Logs</div><div class="kpi-val" id="kpiTotalEm">0</div></div>
+      </section>
+
+      <!-- Chats -->
+      <section class="view-pane active" id="viewChats">
+        <div class="inbox-shell">
+          <div class="thread-col">
+            <div class="thread-search">
+              <input type="text" id="chatSearch" placeholder="Search patient name, phone, topic..." />
+              <div class="filter-chips">
+                <button type="button" class="f-chip active" data-filter="all">All</button>
+                <button type="button" class="f-chip" data-filter="unread">Unread</button>
+                <button type="button" class="f-chip" data-filter="resolved">Resolved</button>
+              </div>
+            </div>
+            <div class="thread-list" id="threadList"></div>
+          </div>
+
+          <div class="chat-col">
+            <div class="chat-header" id="chatHeader"><strong style="color:var(--navy-900);">Select a conversation</strong></div>
+            <div class="chat-messages" id="chatMessages">
+              <div style="margin:auto;text-align:center;color:var(--text-muted);font-size:0.9rem;">
+                Select a patient message from the left to view full details and reply live.
+              </div>
+            </div>
+            <div class="quick-replies" id="quickReplies" style="display:none;">
+              <button type="button" class="qr-btn" data-reply="Namaste! Kripya Al-Rahman Hospital reception (Civil Lines, Bus Station Rd) par sampark karein.">📍 Visit Reception</button>
+              <button type="button" class="qr-btn" data-reply="Ji haan, Ayushman Bharat PM-JAY card yahan manya hai. Kripya Ayushman Card aur Aadhaar Card sath layein.">🛡️ Ayushman Docs</button>
+              <button type="button" class="qr-btn" data-reply="Hamari emergency sewa 24×7 khuli hai aur samanya OPD 10 AM se 10 PM tak rehti hai.">🕒 Timings</button>
+              <button type="button" class="qr-btn" data-reply="Tatkaleen sahayata ke liye kripya +91 83186 75558 par seedhe call karein.">📞 Call Us</button>
+              <button type="button" class="qr-btn" data-reply="ENT specialist ke samay ki pushti ke liye aap kal subah 10:30 baje aa sakte hain.">👂 ENT Slot</button>
+            </div>
+            <form class="chat-composer" id="replyForm" style="display:none;">
+              <input type="text" id="replyInput" placeholder="Type your live reply to the patient..." autocomplete="off" />
+              <button type="submit" class="btn btn-primary">Send Reply</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- Emergencies -->
+      <section class="view-pane" id="viewEmergencies">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+          <p style="margin:0;font-size:0.9rem;color:var(--text-muted);">Live ambulance & emergency alerts from <code>emergency.html</code> appear here immediately.</p>
+          <a href="https://coderanand936941.github.io/al-rahman-hospital-balrampur/emergency.html" target="_blank" rel="noopener" class="btn btn-emergency btn-sm">+ Open Emergency Form ↗</a>
+        </div>
+        <div class="em-cards" id="emCards"></div>
+      </section>
+
+      <!-- Settings & Firebase -->
+      <section class="view-pane" id="viewSettings">
+        <div class="settings-card">
+          <h3 style="margin:0 0 6px;color:var(--navy-900);">Hospital & Manager WhatsApp Settings</h3>
+          <p style="margin:0 0 20px;font-size:0.88rem;color:var(--text-muted);">
+            Synced live via Firestore <code>settings/public</code> (Project: <strong>spsir-6f634</strong>).
+          </p>
+
+          <form id="settingsForm" class="settings-grid">
+            <div class="field">
+              <label for="sManagerWa">Manager WhatsApp Number (with 91)</label>
+              <input id="sManagerWa" type="text" required placeholder="918318675558" />
+            </div>
+            <div class="field">
+              <label for="sPrimaryPhone">Primary Hospital Phone</label>
+              <input id="sPrimaryPhone" type="text" required placeholder="+91 83186 75558" />
+            </div>
+            <div class="field">
+              <label for="sAlt1">Alternate Phone 1</label>
+              <input id="sAlt1" type="text" placeholder="+91 92191 52455" />
+            </div>
+            <div class="field">
+              <label for="sAlt2">Alternate Phone 2</label>
+              <input id="sAlt2" type="text" placeholder="+91 96281 31935" />
+            </div>
+            <div class="field" style="grid-column:1 / -1;">
+              <label for="sNoticeEn">Top Banner Notice (English)</label>
+              <input id="sNoticeEn" type="text" />
+            </div>
+            <div class="field" style="grid-column:1 / -1;">
+              <label for="sNoticeHi">Top Banner Notice (Hindi)</label>
+              <input id="sNoticeHi" type="text" />
+            </div>
+            <div class="field" style="grid-column:1 / -1;flex-direction:row;align-items:center;gap:10px;">
+              <input id="sSound" type="checkbox" style="width:18px;height:18px;" />
+              <label for="sSound" style="margin:0;">Play alert chime for new live chats & emergency alerts</label>
+            </div>
+            <div style="grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:10px;">
+              <button type="submit" class="btn btn-teal">Save Live Settings</button>
+              <button type="button" class="btn btn-primary" id="seedCloudBtn">⚡ Seed Sample Data to Firestore</button>
+              <button type="button" class="btn btn-ghost" id="exportBtn">⬇ Export JSON Backup</button>
+            </div>
+          </form>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:24px 0;" />
+          <div style="font-size:0.84rem;color:var(--text-muted);line-height:1.6;">
+            <strong>Firebase Console Quick Checklist (<code>spsir-6f634</code>):</strong><br/>
+            1. <strong>Authentication → Sign-in method:</strong> Enable <strong>Email/Password</strong>, <strong>Google</strong>, and <strong>Anonymous</strong> (Anonymous is for patient chat without login).<br/>
+            2. <strong>Authentication → Settings → Authorized domains:</strong> Add <code>coderanand936941.github.io</code>.<br/>
+            3. <strong>Firestore Database → Rules:</strong> Paste <code>firestore.rules</code> and click <strong>Publish</strong>.<br/>
+            4. <strong>Admin Role:</strong> Create collection <code>admins</code> → Document ID = your Admin UID → field <code>role: "admin"</code>.
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore-compat.js"></script>
+  <script src="shared/hospital-data.js"></script>
+  <script src="shared/firebase-config.js"></script>
+  <script src="shared/store.js"></script>
+  <script>
+    (function () {
+      const FB = window.AlRahmanFirebase;
+      const Store = window.AlRahmanStore;
+      let authMode = "login";
+      let currentView = "chats";
+      let chatFilter = "all";
+      let selectedThreadId = null;
+
+      function showToast(msg, type = "") {
+        const c = document.getElementById("toastContainer");
+        const el = document.createElement("div");
+        el.className = "toast " + type;
+        el.textContent = msg;
+        c.appendChild(el);
+        setTimeout(() => el.remove(), 3900);
+      }
+
+      function esc(str) {
+        return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+
+      function updateSyncBadge() {
+        const cs = Store.getCloudState();
+        const pill = document.getElementById("syncPill");
+        const txt = document.getElementById("syncPillText");
+        if (cs.mode === "cloud" && cs.isAdmin) {
+          pill.classList.remove("demo");
+          txt.textContent = "Verified Admin Live Sync";
+        } else {
+          pill.classList.add("demo");
+          txt.textContent = "Local Demo Preview";
+        }
+      }
+
+      function showGateLogin() {
+        document.getElementById("gateOverlay").classList.remove("hidden");
+        document.getElementById("authLoginPanel").style.display = "block";
+        document.getElementById("adminVerifyPanel").style.display = "none";
+      }
+
+      function showGateVerify(user) {
+        document.getElementById("gateOverlay").classList.remove("hidden");
+        document.getElementById("authLoginPanel").style.display = "none";
+        document.getElementById("adminVerifyPanel").style.display = "block";
+        document.getElementById("signedInEmail").textContent = user.email || user.displayName || user.uid;
+        document.getElementById("userUidDisplay").textContent = user.uid;
+      }
+
+      function enterDashboard() {
+        document.getElementById("gateOverlay").classList.add("hidden");
+        updateSyncBadge();
+        renderAll();
+      }
+
+      // Auth tabs
+      document.querySelectorAll(".auth-tab").forEach((t) => {
+        t.addEventListener("click", () => {
+          authMode = t.dataset.authmode;
+          document.querySelectorAll(".auth-tab").forEach((x) => x.classList.toggle("active", x === t));
+          document.getElementById("authSubmitBtn").textContent =
+            authMode === "login" ? "Sign In to Admin" : "Create Admin Account";
+          document.getElementById("authErr").textContent = "";
+        });
+      });
+
+      document.getElementById("authForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!FB || !FB.isReady()) {
+          document.getElementById("authErr").textContent = "Firebase SDK unavailable.";
+          return;
+        }
+        const email = document.getElementById("authEmail").value.trim();
+        const pass = document.getElementById("authPassword").value;
+        const btn = document.getElementById("authSubmitBtn");
+        btn.disabled = true;
+        document.getElementById("authErr").textContent = "";
+        try {
+          if (authMode === "login") await FB.auth.signInWithEmailAndPassword(email, pass);
+          else await FB.auth.createUserWithEmailAndPassword(email, pass);
+        } catch (err) {
+          document.getElementById("authErr").textContent = FB.formatError(err);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById("googleSignInBtn").addEventListener("click", async () => {
+        if (!FB || !FB.isReady()) return;
+        document.getElementById("authErr").textContent = "";
+        try {
+          const provider = new window.firebase.auth.GoogleAuthProvider();
+          provider.setCustomParameters({ prompt: "select_account" });
+          await FB.auth.signInWithPopup(provider);
+        } catch (err) {
+          document.getElementById("authErr").textContent = FB.formatError(err);
+        }
+      });
+
+      document.getElementById("copyUidBtn").addEventListener("click", async () => {
+        const uid = document.getElementById("userUidDisplay").textContent;
+        try {
+          await navigator.clipboard.writeText(uid);
+          showToast("UID copied! Paste as Document ID in Firestore /admins.", "success");
+        } catch (e) {
+          showToast("Select and copy the UID manually.");
+        }
+      });
+
+      document.getElementById("recheckAdminBtn").addEventListener("click", async () => {
+        const user = FB && FB.auth ? FB.auth.currentUser : null;
+        if (!user) return showGateLogin();
+        const isAdmin = await FB.checkIsAdmin(user.uid);
+        if (isAdmin) {
+          Store.initAdminCloud(user);
+          enterDashboard();
+          showToast("Verified Admin Live Mode active!", "success");
+        } else {
+          showToast("UID not found in Firestore /admins yet. Publish rules & add doc first.", "danger");
+        }
+      });
+
+      function activateDemo() {
+        Store.enableLocalDemoMode();
+        enterDashboard();
+        showToast("Demo Preview active (local data only).", "");
+      }
+      document.getElementById("demoPreviewBtn").addEventListener("click", activateDemo);
+      document.getElementById("demoFromVerifyBtn").addEventListener("click", activateDemo);
+
+      async function doSignOut() {
+        Store.enableLocalDemoMode();
+        if (FB && FB.auth && FB.auth.currentUser) {
+          await FB.auth.signOut().catch(() => {});
+        }
+        showGateLogin();
+      }
+      document.getElementById("signOutBtn").addEventListener("click", doSignOut);
+      document.getElementById("signOutFromVerifyBtn").addEventListener("click", doSignOut);
+
+      // Watch Firebase Auth state
+      if (FB && FB.isReady()) {
+        FB.auth.onAuthStateChanged(async (user) => {
+          if (!user || user.isAnonymous) {
+            return;
+          }
+          const isAdmin = await FB.checkIsAdmin(user.uid);
+          if (isAdmin) {
+            Store.initAdminCloud(user);
+            enterDashboard();
+          } else {
+            showGateVerify(user);
+          }
+        });
+      }
+
+      // Navigation
+      document.querySelectorAll(".nav-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          currentView = btn.dataset.view;
+          document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
+          document.getElementById("viewChats").classList.toggle("active", currentView === "chats");
+          document.getElementById("viewEmergencies").classList.toggle("active", currentView === "emergencies");
+          document.getElementById("viewSettings").classList.toggle("active", currentView === "settings");
+          document.getElementById("viewTitle").textContent =
+            currentView === "chats" ? "Live Patient Chats" : currentView === "emergencies" ? "Emergency & Ambulance Alerts" : "Hospital Settings & Firebase";
+          if (currentView === "settings") populateSettingsForm();
+        });
+      });
+
+      document.querySelectorAll(".f-chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          chatFilter = chip.dataset.filter;
+          document.querySelectorAll(".f-chip").forEach((c) => c.classList.toggle("active", c === chip));
+          renderThreadList();
+        });
+      });
+      document.getElementById("chatSearch").addEventListener("input", renderThreadList);
+
+      function updateKPIs() {
+        const db = Store.load();
+        const unread = db.threads.reduce((acc, t) => acc + (t.unreadAdmin || 0), 0);
+        const pendingEm = db.emergencies.filter((e) => e.status === "pending").length;
+        document.getElementById("kpiTotalChats").textContent = db.threads.length;
+        document.getElementById("kpiUnread").textContent = unread;
+        document.getElementById("kpiPendingEm").textContent = pendingEm;
+        document.getElementById("kpiTotalEm").textContent = db.emergencies.length;
+        const bChats = document.getElementById("badgeChats");
+        bChats.textContent = unread;
+        bChats.classList.toggle("show", unread > 0);
+        const bEm = document.getElementById("badgeEmerg");
+        bEm.textContent = pendingEm;
+        bEm.classList.toggle("show", pendingEm > 0);
+      }
+
+      function renderThreadList() {
+        const db = Store.load();
+        const q = document.getElementById("chatSearch").value.trim().toLowerCase();
+        let list = db.threads || [];
+        if (chatFilter === "unread") list = list.filter((t) => (t.unreadAdmin || 0) > 0);
+        if (chatFilter === "resolved") list = list.filter((t) => t.status === "resolved");
+        if (q) {
+          list = list.filter((t) =>
+            (t.patientName || "").toLowerCase().includes(q) ||
+            (t.phone || "").toLowerCase().includes(q) ||
+            (t.topic || "").toLowerCase().includes(q) ||
+            (t.lastMessage || "").toLowerCase().includes(q)
+          );
+        }
+        const box = document.getElementById("threadList");
+        if (!list.length) {
+          box.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-muted);font-size:0.86rem;">No conversations yet. Messages from the main website appear here live.</div>`;
+          return;
+        }
+        if (!selectedThreadId && list.length) selectedThreadId = list[0].id;
+
+        box.innerHTML = list.map((t) => {
+          const msgs = t.messages || [];
+          const last = msgs[msgs.length - 1];
+          const preview = last ? (last.sender === "admin" ? "You: " : "") + last.text : (t.lastMessage || "");
+          return `
+            <div class="thread-item ${t.id === selectedThreadId ? "active" : ""}" data-id="${t.id}">
+              <div class="ti-top">
+                <span class="ti-name">${esc(t.patientName)}</span>
+                <span class="ti-time">${Store.formatRelativeTime(t.updatedAt || Date.now())}</span>
+              </div>
+              <div class="ti-preview">${esc(preview)}</div>
+              <div class="ti-meta">
+                <span class="topic-tag">${esc(t.topic || "General")}</span>
+                ${t.unreadAdmin > 0 ? `<span class="unread-pill">${t.unreadAdmin}</span>` : `<span style="font-size:0.7rem;color:var(--text-muted);">${t.status}</span>`}
+              </div>
+            </div>`;
+        }).join("");
+
+        box.querySelectorAll(".thread-item").forEach((el) => {
+          el.addEventListener("click", async () => {
+            selectedThreadId = el.dataset.id;
+            await Store.markThreadRead(selectedThreadId, "admin");
+            renderThreadList();
+            renderChatPane();
+            updateKPIs();
+          });
+        });
+      }
+
+      function renderChatPane() {
+        const db = Store.load();
+        const thread = (db.threads || []).find((t) => t.id === selectedThreadId);
+        const header = document.getElementById("chatHeader");
+        const messages = document.getElementById("chatMessages");
+        const qr = document.getElementById("quickReplies");
+        const form = document.getElementById("replyForm");
+        if (!thread) {
+          header.innerHTML = `<strong style="color:var(--navy-900);">Select a conversation</strong>`;
+          messages.innerHTML = `<div style="margin:auto;text-align:center;color:var(--text-muted);font-size:0.9rem;">No conversation selected.</div>`;
+          qr.style.display = "none";
+          form.style.display = "none";
+          return;
+        }
+        const phoneDigits = Store.formatPhoneDigits(thread.phone);
+        const waUrl = phoneDigits ? Store.buildWhatsappUrl(phoneDigits, `Namaste ${thread.patientName}, Al-Rahman Hospital se sampark kiya ja raha hai.`) : "#";
+        header.innerHTML = `
+          <div>
+            <strong style="color:var(--navy-900);font-size:1rem;">${esc(thread.patientName)}</strong>
+            <div style="font-size:0.78rem;color:var(--text-muted);">
+              ${esc(thread.phone || "No phone")} • <strong>${esc(thread.topic)}</strong> • Status: <strong style="color:${thread.status === "resolved" ? "#16a34a" : "var(--teal-600)"};">${thread.status}</strong>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:7px;">
+            ${phoneDigits ? `<a href="tel:${phoneDigits}" class="btn btn-ghost btn-sm">📞 Call</a>` : ""}
+            ${phoneDigits ? `<a href="${waUrl}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-sm">WhatsApp</a>` : ""}
+            <button type="button" class="btn btn-ghost btn-sm" id="toggleResolveBtn">${thread.status === "resolved" ? "Reopen" : "✓ Resolve"}</button>
+            <button type="button" class="btn btn-sm" style="background:var(--red-50);color:var(--red-700);border-color:#fecaca;" id="delThreadBtn">Delete</button>
+          </div>`;
+
+        messages.innerHTML = (thread.messages || []).map((m) => `
+          <div class="msg-bubble ${m.sender}">
+            <div style="font-size:0.7rem;font-weight:800;opacity:0.72;margin-bottom:3px;">
+              ${m.sender === "admin" ? "You (Hospital Admin)" : esc(thread.patientName)}
+            </div>
+            ${esc(m.text).replace(/\n/g, "<br>")}
+            <span class="msg-time">${Store.formatClock(m.timestamp || Date.now())}</span>
+          </div>`).join("");
+        messages.scrollTop = messages.scrollHeight;
+        qr.style.display = "flex";
+        form.style.display = "flex";
+
+        document.getElementById("toggleResolveBtn").addEventListener("click", async () => {
+          await Store.setThreadStatus(thread.id, thread.status === "resolved" ? "open" : "resolved");
+          renderAll();
+        });
+        document.getElementById("delThreadBtn").addEventListener("click", async () => {
+          if (confirm(`Delete conversation with ${thread.patientName}?`)) {
+            await Store.deleteThread(thread.id);
+            selectedThreadId = null;
+            renderAll();
+          }
+        });
+      }
+
+      document.querySelectorAll("#quickReplies .qr-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.getElementById("replyInput").value = btn.dataset.reply;
+          document.getElementById("replyInput").focus();
+        });
+      });
+
+      document.getElementById("replyForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!selectedThreadId) return;
+        const input = document.getElementById("replyInput");
+        const val = input.value.trim();
+        if (!val) return;
+        input.value = "";
+        try {
+          await Store.sendAdminReply(selectedThreadId, val);
+          showToast("Reply sent live to patient!", "success");
+          renderAll();
+        } catch (err) {
+          showToast(FB ? FB.formatError(err) : "Failed to send reply.", "danger");
+        }
+      });
+
+      function renderEmergencies() {
+        const db = Store.load();
+        const box = document.getElementById("emCards");
+        const list = db.emergencies || [];
+        if (!list.length) {
+          box.innerHTML = `<div style="background:#fff;padding:28px;border-radius:18px;border:1px solid var(--border);color:var(--text-muted);">No emergency requests logged yet.</div>`;
+          return;
+        }
+        const managerWa = Store.getSettings().managerWhatsapp;
+        box.innerHTML = list.map((em) => {
+          const digits = Store.formatPhoneDigits(em.phone);
+          const waLink = Store.buildWhatsappUrl(managerWa, Store.buildEmergencyWhatsappText(em));
+          return `
+            <article class="em-card ${em.status}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="color:var(--navy-900);font-size:1rem;">🚨 ${esc(em.type)}</strong>
+                <span class="status-chip ${em.status}">${em.status}</span>
+              </div>
+              <div style="font-size:0.86rem;color:var(--text);">
+                <strong>Patient:</strong> ${esc(em.patientName)} (${esc(em.phone)})<br/>
+                <strong>Priority:</strong> ${esc(em.priority)} • <strong>ID:</strong> <code>${esc(em.id)}</code><br/>
+                <strong>Pickup:</strong> ${esc(em.address || "Not specified")}<br/>
+                ${em.notes ? `<strong>Notes:</strong> ${esc(em.notes)}<br/>` : ""}
+                <span style="font-size:0.76rem;color:var(--text-muted);">${new Date(em.createdAt).toLocaleString("en-IN")}</span>
+              </div>
+              ${em.mapsUrl ? `<a href="${em.mapsUrl}" target="_blank" rel="noopener" style="font-size:0.8rem;font-weight:700;color:var(--teal-600);">🗺️ Open Live Patient GPS Pin ↗</a>` : ""}
+              <div style="display:flex;flex-wrap:wrap;gap:7px;padding-top:8px;border-top:1px solid var(--sky-50);">
+                ${em.status === "pending" ? `<button type="button" class="btn btn-sm" style="background:#f59e0b;color:#fff;" data-em-status="dispatched" data-em-id="${em.id}">🚑 Mark Dispatched</button>` : ""}
+                ${em.status !== "completed" ? `<button type="button" class="btn btn-teal btn-sm" data-em-status="completed" data-em-id="${em.id}">✓ Mark Completed</button>` : ""}
+                ${digits ? `<a href="tel:${digits}" class="btn btn-ghost btn-sm">📞 Call</a>` : ""}
+                <a href="${waLink}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-sm">📲 Manager WA</a>
+                <button type="button" class="btn btn-sm" style="background:var(--red-50);color:var(--red-700);" data-em-del="${em.id}">×</button>
+              </div>
+            </article>`;
+        }).join("");
+
+        box.querySelectorAll("[data-em-status]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            await Store.updateEmergencyStatus(btn.dataset.emId, btn.dataset.emStatus);
+            showToast(`Emergency marked ${btn.dataset.emStatus}!`, "success");
+            renderAll();
+          });
+        });
+        box.querySelectorAll("[data-em-del]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            if (confirm("Delete this emergency alert log?")) {
+              await Store.deleteEmergency(btn.dataset.emDel);
+              renderAll();
+            }
+          });
+        });
+      }
+
+      function populateSettingsForm() {
+        const s = Store.getSettings();
+        document.getElementById("sManagerWa").value = s.managerWhatsapp || "";
+        document.getElementById("sPrimaryPhone").value = s.primaryPhone || "";
+        document.getElementById("sAlt1").value = s.altPhone1 || "";
+        document.getElementById("sAlt2").value = s.altPhone2 || "";
+        document.getElementById("sNoticeEn").value = s.noticeBannerEn || "";
+        document.getElementById("sNoticeHi").value = s.noticeBannerHi || "";
+        document.getElementById("sSound").checked = s.soundEnabled !== false;
+      }
+
+      document.getElementById("settingsForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await Store.updateSettings({
+            managerWhatsapp: document.getElementById("sManagerWa").value,
+            primaryPhone: document.getElementById("sPrimaryPhone").value.trim(),
+            altPhone1: document.getElementById("sAlt1").value.trim(),
+            altPhone2: document.getElementById("sAlt2").value.trim(),
+            noticeBannerEn: document.getElementById("sNoticeEn").value.trim(),
+            noticeBannerHi: document.getElementById("sNoticeHi").value.trim(),
+            soundEnabled: document.getElementById("sSound").checked
+          });
+          showToast("Live settings saved & synced to website!", "success");
+        } catch (err) {
+          showToast(FB ? FB.formatError(err) : "Could not save settings.", "danger");
+        }
+      });
+
+      document.getElementById("seedCloudBtn").addEventListener("click", async () => {
+        try {
+          await Store.seedSampleDataToCloud();
+          showToast("Sample data seeded!", "success");
+          renderAll();
+        } catch (err) {
+          showToast(FB ? FB.formatError(err) : "Seed failed.", "danger");
+        }
+      });
+
+      document.getElementById("exportBtn").addEventListener("click", () => {
+        const blob = new Blob([Store.exportBackup()], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "al-rahman-hospital-backup.json";
+        a.click();
+      });
+
+      function renderAll() {
+        updateSyncBadge();
+        updateKPIs();
+        renderThreadList();
+        renderChatPane();
+        renderEmergencies();
+      }
+
+      Store.subscribe((ev) => {
+        if (ev.type === "patient_message") {
+          Store.playAlertTone("chat");
+          showToast(`New message from ${ev.meta && ev.meta.patientName ? ev.meta.patientName : "a patient"}!`, "success");
+        } else if (ev.type === "emergency_created") {
+          Store.playAlertTone("emergency");
+          showToast(`🚨 URGENT EMERGENCY: ${ev.meta && ev.meta.emergency ? ev.meta.emergency.type : "Ambulance"}!`, "danger");
+        } else if (ev.type === "cloud_error") {
+          showToast(ev.meta.error, "danger");
+        }
+        renderAll();
+      });
+    })();
+  </script>
+</body>
+</html>
