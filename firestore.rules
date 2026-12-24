@@ -1,0 +1,426 @@
+rules_version = '2';
+
+// ===============================================================
+// Al-Rahman Hospital, Balrampur — Cloud Firestore Security Rules
+// Firebase Project: spsir-6f634
+// ===============================================================
+//
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: admins/{uid}
+// Document ID: Firebase Auth UID of hospital admin user
+// Purpose: Server/Console-managed admin allowlist (no client writes).
+// Access: Users may read only their own doc; existing admins may list/read all.
+//         Admins are promoted exclusively via Firebase Console / Admin SDK.
+//
+// Collection: settings/{docId}
+// Document ID: 'public' (other docIds restricted to admins only)
+// Purpose: Public hospital banner, contact numbers, WhatsApp routing, sound toggle.
+//          NO secrets, passwords, API keys, or admin PINs are permitted here.
+// Fields:
+//   - hospitalName: string (required, 1..120)
+//   - managerWhatsapp: string (required, 8..20, digits/+/-/space only)
+//   - primaryPhone: string (required, 5..30)
+//   - altPhone1: string (optional, 0..30)
+//   - altPhone2: string (optional, 0..30)
+//   - noticeBannerEn: string (optional, 0..500)
+//   - noticeBannerHi: string (optional, 0..500)
+//   - showNotice: bool (required)
+//   - soundEnabled: bool (required)
+//   - updatedAt: timestamp | number epoch ms (optional)
+//   - updatedBy: string (optional, 0..128)
+//
+// Collection: chat_threads/{threadId}
+// Document ID: Auto-generated or client-generated unique ID
+// Purpose: Patient-to-hospital live chat threads (contains PII: name, phone).
+// Fields:
+//   - ownerUid: string (required, 1..128, immutable, equals creator auth.uid)
+//   - patientName: string (required, 1..120)
+//   - phone: string (required, 0..30)
+//   - topic: string (required, 1..120)
+//   - status: string (required, 'open' | 'resolved'; patient create='open', patient update may keep or reopen to 'open')
+//   - unreadAdmin: int (required, 0..100000)
+//   - unreadPatient: int (required, 0..100000)
+//   - lastMessage: string (required, 0..2000)
+//   - isSample: bool (optional, immutable by non-admins, false/absent on patient create)
+//   - createdAt: timestamp | number epoch ms (required, immutable)
+//   - updatedAt: timestamp | number epoch ms (required)
+//
+// Subcollection: chat_threads/{threadId}/messages/{messageId}
+// Document ID: Auto-generated or client-generated unique ID
+// Purpose: Immutable individual messages inside a chat thread.
+// Fields:
+//   - sender: string (required, 'patient' | 'admin')
+//   - text: string (required, 1..3000)
+//   - senderUid: string (required, 1..128, equals request.auth.uid)
+//   - timestamp: timestamp | number epoch ms (required)
+//
+// Collection: emergencies/{emergencyId}
+// Document ID: Auto-generated or client-generated unique ID
+// Purpose: Emergency / ambulance dispatch requests (contains PII + GPS location).
+// Fields:
+//   - ownerUid: string (required, 1..128, immutable, equals creator auth.uid)
+//   - patientName: string (required, 1..120)
+//   - phone: string (required, 5..30)
+//   - type: string (required, 1..100)
+//   - priority: string (required, 'Critical' | 'Urgent')
+//   - address: string (required, 1..500)
+//   - notes: string (required, 0..1000)
+//   - gpsLat: number (-90..90) | null (required)
+//   - gpsLng: number (-180..180) | null (required)
+//   - mapsUrl: string (required, 0..300, '' or https://www.google.com/maps...)
+//   - status: string (required, 'pending' | 'dispatched' | 'completed'; create='pending' for patients)
+//   - isSample: bool (optional, immutable, false/absent on patient create)
+//   - createdAt: timestamp | number epoch ms (required, immutable)
+//   - updatedAt: timestamp | number epoch ms (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Any authenticated user (including Firebase Anonymous Auth for patients)
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Document/path UID ownership check
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Admin check backed strictly by Console/Admin-SDK managed admins/{uid} docs
+    // (Never trusts client-supplied fields or self-written profile roles.)
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Check existing parent thread ownership (also blocks orphaned subcollection access)
+    function isThreadOwner(threadId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/chat_threads/$(threadId))
+        && get(/databases/$(database)/documents/chat_threads/$(threadId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Supports atomic writeBatch/transaction creating thread + first message together
+    function isThreadOwnerAfter(threadId) {
+      return isSignedIn()
+        && existsAfter(/databases/$(database)/documents/chat_threads/$(threadId))
+        && getAfter(/databases/$(database)/documents/chat_threads/$(threadId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Ownership checks for ownerUid field on create and update
+    function uidUnchanged() {
+      return request.resource.data.ownerUid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    // Immutable field protection on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Strict string length validation
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Optional string field validation
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidString(data[field], minLen, maxLen);
+    }
+
+    // Optional boolean field validation
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    // Bounded non-negative integer counter check
+    function isNonNegativeInt(val) {
+      return val is int && val >= 0 && val <= 100000;
+    }
+
+    // Accepts Firestore Timestamp or epoch millisecond number (2020-01-01 to +24h from server time).
+    // Allows a generous 24h clock-skew buffer so a patient's fast phone clock never blocks an emergency.
+    function isValidTimeValue(val) {
+      return (val is timestamp && val >= timestamp.date(2020, 1, 1) && val <= request.time + duration.value(24, 'h'))
+        || (val is number && val >= 1577836800000 && val <= request.time.toMillis() + 86400000);
+    }
+
+    // Optional time field validation
+    function isValidOptionalTimeValue(data, field) {
+      return !(field in data) || isValidTimeValue(data[field]);
+    }
+
+    // Validates nullable GPS coordinates within valid WGS84 bounds
+    function isValidLatitude(val) {
+      return val == null || (val is number && val >= -90 && val <= 90);
+    }
+
+    function isValidLongitude(val) {
+      return val == null || (val is number && val >= -180 && val <= 180);
+    }
+
+    // Validates Google Maps URL (empty string or strict https://www.google.com/maps prefix)
+    function isValidMapsUrl(url) {
+      return isValidString(url, 0, 300)
+        && (url == '' || url.matches('^https://www[.]google[.]com/maps([/?#].*)?$'));
+    }
+
+    // Validates WhatsApp number string (digits, optional +, spaces, hyphens; no URLs/scripts)
+    function isValidWhatsappNumber(val) {
+      return isValidString(val, 8, 20)
+        && val.matches('^[0-9+\\s\\-]{8,20}$');
+    }
+
+    // ===============================================================
+    // Domain Validators (Invoked in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidPublicSettings(data) {
+      let allowedKeys = [
+        'hospitalName', 'managerWhatsapp', 'primaryPhone',
+        'altPhone1', 'altPhone2',
+        'noticeBannerEn', 'noticeBannerHi',
+        'showNotice', 'soundEnabled',
+        'updatedAt', 'updatedBy'
+      ];
+      let requiredKeys = [
+        'hospitalName', 'managerWhatsapp', 'primaryPhone',
+        'showNotice', 'soundEnabled'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(requiredKeys)
+        && isValidString(data.hospitalName, 1, 120)
+        && isValidWhatsappNumber(data.managerWhatsapp)
+        && isValidString(data.primaryPhone, 5, 30)
+        && isValidOptionalString(data, 'altPhone1', 0, 30)
+        && isValidOptionalString(data, 'altPhone2', 0, 30)
+        && isValidOptionalString(data, 'noticeBannerEn', 0, 500)
+        && isValidOptionalString(data, 'noticeBannerHi', 0, 500)
+        && data.showNotice is bool
+        && data.soundEnabled is bool
+        && isValidOptionalTimeValue(data, 'updatedAt')
+        && isValidOptionalString(data, 'updatedBy', 0, 128);
+    }
+
+    function isValidChatThread(data) {
+      let allowedKeys = [
+        'ownerUid', 'patientName', 'phone', 'topic', 'status',
+        'unreadAdmin', 'unreadPatient', 'lastMessage', 'isSample',
+        'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerUid', 'patientName', 'phone', 'topic', 'status',
+        'unreadAdmin', 'unreadPatient', 'lastMessage',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(requiredKeys)
+        && isValidString(data.ownerUid, 1, 128)
+        && isValidString(data.patientName, 1, 120)
+        && isValidString(data.phone, 0, 30)
+        && isValidString(data.topic, 1, 120)
+        && data.status in ['open', 'resolved']
+        && isNonNegativeInt(data.unreadAdmin)
+        && isNonNegativeInt(data.unreadPatient)
+        && isValidString(data.lastMessage, 0, 2000)
+        && isValidOptionalBool(data, 'isSample')
+        && isValidTimeValue(data.createdAt)
+        && isValidTimeValue(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      let allowedKeys = ['sender', 'text', 'senderUid', 'timestamp'];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(allowedKeys)
+        && data.sender in ['patient', 'admin']
+        && isValidString(data.text, 1, 3000)
+        && isValidString(data.senderUid, 1, 128)
+        && isValidTimeValue(data.timestamp);
+    }
+
+    function isValidEmergency(data) {
+      let allowedKeys = [
+        'ownerUid', 'patientName', 'phone', 'type', 'priority',
+        'address', 'notes', 'gpsLat', 'gpsLng', 'mapsUrl',
+        'status', 'isSample', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerUid', 'patientName', 'phone', 'type', 'priority',
+        'address', 'notes', 'gpsLat', 'gpsLng', 'mapsUrl',
+        'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(requiredKeys)
+        && isValidString(data.ownerUid, 1, 128)
+        && isValidString(data.patientName, 1, 120)
+        && isValidString(data.phone, 5, 30)
+        && isValidString(data.type, 1, 100)
+        && data.priority in ['Critical', 'Urgent']
+        && isValidString(data.address, 1, 500)
+        && isValidString(data.notes, 0, 1000)
+        && isValidLatitude(data.gpsLat)
+        && isValidLongitude(data.gpsLng)
+        && isValidMapsUrl(data.mapsUrl)
+        && data.status in ['pending', 'dispatched', 'completed']
+        && isValidOptionalBool(data, 'isSample')
+        && isValidTimeValue(data.createdAt)
+        && isValidTimeValue(data.updatedAt);
+    }
+
+    // ===============================================================
+    // 1. Admins Allowlist — Admins promoted ONLY in Firebase Console
+    // ===============================================================
+    match /admins/{uid} {
+      // Signed-in users can check only their own doc; admins can read/list all
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      // Zero client writes — prevents self-escalation
+      allow create, update, delete: if false;
+    }
+
+    // ===============================================================
+    // 2. Public Hospital Settings (banners, phone numbers, sound toggle)
+    //    NO secrets, API keys, or PINs allowed (strict field allowlist).
+    // ===============================================================
+    match /settings/{docId} {
+      // Only settings/public is world-readable; any other docId is admin-only
+      allow read: if docId == 'public' || isAdmin();
+      allow create, update: if isAdmin() && isValidPublicSettings(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 3. Patient Live Chat Threads (PII protected: owner or admin only)
+    // ===============================================================
+    match /chat_threads/{threadId} {
+      // Patients must sign in (Anonymous Auth ok) and filter queries by ownerUid == auth.uid
+      allow get: if isAdmin()
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isAdmin()
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && isValidChatThread(request.resource.data)
+        && uidUnchanged()
+        && request.resource.data.status == 'open'
+        && (
+          isAdmin()
+          || (
+            (!('isSample' in request.resource.data) || request.resource.data.isSample == false)
+            && request.resource.data.unreadAdmin <= 1
+            && request.resource.data.unreadPatient == 0
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidChatThread(request.resource.data)
+        && uidNotModified()
+        && areImmutableFieldsUnchanged(['ownerUid', 'createdAt', 'isSample'])
+        && (
+          // Admin: update reply preview, status, unread counters, updatedAt
+          (
+            isAdmin()
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'lastMessage', 'unreadAdmin', 'unreadPatient', 'updatedAt'])
+          )
+          // Patient owner: update details/message/unread/reopen to 'open' only (cannot resolve)
+          || (
+            isSignedIn()
+            && resource.data.ownerUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly([
+                'patientName', 'phone', 'topic', 'lastMessage',
+                'unreadAdmin', 'unreadPatient', 'status', 'updatedAt'
+              ])
+            && (request.resource.data.status == 'open' || request.resource.data.status == resource.data.status)
+            && (
+              request.resource.data.unreadAdmin == resource.data.unreadAdmin
+              || request.resource.data.unreadAdmin == resource.data.unreadAdmin + 1
+            )
+            && (
+              request.resource.data.unreadPatient == resource.data.unreadPatient
+              || request.resource.data.unreadPatient == 0
+            )
+          )
+        );
+
+      allow delete: if isAdmin();
+
+      // =============================================================
+      // 4. Chat Thread Messages (immutable chat history)
+      // =============================================================
+      match /messages/{messageId} {
+        allow read: if isAdmin() || isThreadOwner(threadId);
+
+        allow create: if isSignedIn()
+          && isValidChatMessage(request.resource.data)
+          && request.resource.data.senderUid == request.auth.uid
+          && (
+            (
+              isAdmin()
+              && request.resource.data.sender == 'admin'
+              && (
+                exists(/databases/$(database)/documents/chat_threads/$(threadId))
+                || existsAfter(/databases/$(database)/documents/chat_threads/$(threadId))
+              )
+            )
+            || (
+              request.resource.data.sender == 'patient'
+              && (isThreadOwner(threadId) || isThreadOwnerAfter(threadId))
+            )
+          );
+
+        // Chat history is strictly immutable
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+    }
+
+    // ===============================================================
+    // 5. Emergency & Ambulance Requests (PII + GPS: owner or admin only)
+    // ===============================================================
+    match /emergencies/{emergencyId} {
+      allow get: if isAdmin()
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isAdmin()
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && isValidEmergency(request.resource.data)
+        && uidUnchanged()
+        && request.resource.data.status == 'pending'
+        && (
+          isAdmin()
+          || (!('isSample' in request.resource.data) || request.resource.data.isSample == false)
+        );
+
+      // Only admins can update dispatch status and updatedAt; identity & creation fields stay immutable
+      allow update: if isAdmin()
+        && isValidEmergency(request.resource.data)
+        && uidNotModified()
+        && areImmutableFieldsUnchanged(['ownerUid', 'createdAt', 'isSample'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 6. Default Deny — Block all unmatched collections/documents
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
