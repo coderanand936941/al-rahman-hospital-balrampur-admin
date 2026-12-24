@@ -1,9 +1,6 @@
 /**
  * AL-RAHMAN HOSPITAL, BALRAMPUR (UP) — SHARED FIREBASE CONFIGURATION
  * Project ID: spsir-6f634
- * Used identically by:
- *   1. Main Website + Emergency Page (al-rahman-hospital-balrampur)
- *   2. Separate Admin Portal Website (al-rahman-hospital-balrampur-admin)
  */
 (function (window) {
   // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -15,12 +12,6 @@
     messagingSenderId: "785920074463",
     appId: "1:785920074463:web:b75a8c1c0ef731722bff6a",
     measurementId: "G-1P90V1BQSQ"
-  };
-
-  const LIVE_URLS = {
-    mainSite: "https://coderanand936941.github.io/al-rahman-hospital-balrampur/",
-    emergencyPage: "https://coderanand936941.github.io/al-rahman-hospital-balrampur/emergency.html",
-    adminSite: "https://coderanand936941.github.io/al-rahman-hospital-balrampur-admin/"
   };
 
   let app = null;
@@ -57,14 +48,15 @@
       "auth/weak-password": "Password must be at least 6 characters.",
       "auth/invalid-email": "Please enter a valid email address.",
       "auth/popup-closed-by-user": "Google sign-in popup was closed.",
+      "auth/popup-blocked": "Popup was blocked by the browser. Please allow popups and tap Sign in with Google again.",
       "auth/operation-not-allowed":
-        "Enable this sign-in method in Firebase Console → Authentication → Sign-in method (Email/Password, Google, and Anonymous).",
+        "Enable this sign-in method in Firebase Console → Authentication → Sign-in method (Google, Email/Password, and Anonymous).",
       "auth/unauthorized-domain":
-        "Add this website domain (e.g. coderanand936941.github.io) in Firebase Console → Authentication → Settings → Authorized domains.",
+        "Add coderanand936941.github.io in Firebase Console → Authentication → Settings → Authorized domains.",
       "auth/admin-restricted-operation":
         "Enable Anonymous sign-in in Firebase Console → Authentication → Sign-in method.",
       "permission-denied":
-        "Firestore permission denied. Publish firestore.rules in Firebase Console and verify your Admin UID is inside /admins/{uid}."
+        "Permission denied. Publish the latest firestore.rules in Firebase Console."
     };
     return map[code] || (err && err.message ? err.message.replace(/^Firebase:\s*/i, "") : "Unexpected Firebase error.");
   }
@@ -76,9 +68,17 @@
       const cred = await auth.signInAnonymously();
       return cred.user;
     } catch (err) {
-      console.warn("[Al-Rahman Firebase] Anonymous auth unavailable:", err && err.code, err && err.message);
+      console.warn("[Al-Rahman Firebase] Anonymous auth unavailable:", err && err.code);
       return null;
     }
+  }
+
+  async function signInWithGooglePopup() {
+    if (!isReady()) throw new Error("Firebase is not ready.");
+    const provider = new window.firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    const cred = await auth.signInWithPopup(provider);
+    return cred.user;
   }
 
   async function checkIsAdmin(uid) {
@@ -93,7 +93,6 @@
 
   window.AlRahmanFirebase = {
     firebaseConfig,
-    LIVE_URLS,
     app,
     auth,
     db,
@@ -101,6 +100,7 @@
     isReady,
     formatError,
     ensurePatientAuth,
+    signInWithGooglePopup,
     checkIsAdmin
   };
 })(window);
