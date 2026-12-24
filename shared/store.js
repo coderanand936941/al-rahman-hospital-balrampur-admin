@@ -273,7 +273,7 @@
         unsubs.push(sUnsub);
       } catch (e) {}
 
-      // 2. Anonymous Auth (required by firestore.rules for patient PII isolation)
+      // 2. Keep existing Google user if already signed in; otherwise Anonymous Auth
       let user = fb.auth.currentUser;
       if (!user) {
         try {
@@ -843,9 +843,13 @@
     const now = Date.now();
     await initPatientCloud(cloudState.mode !== "cloud");
 
+    const fb = FB();
+    const curUser = fb && fb.auth ? fb.auth.currentUser : null;
+    const isGoogle = Boolean(curUser && !curUser.isAnonymous && (curUser.providerData || []).some((p) => p.providerId === "google.com"));
+
     const req = {
       id: uid("EMG"),
-      ownerUid: cloudState.uid || "local",
+      ownerUid: (curUser && curUser.uid) || cloudState.uid || "local",
       patientName: String(payload.patientName || "Emergency Patient").trim().slice(0, 120),
       phone: String(payload.phone || "").trim().slice(0, 30),
       type: String(payload.type || "Ambulance Required").trim().slice(0, 100),
@@ -854,15 +858,22 @@
       notes: String(payload.notes || "").trim().slice(0, 1000),
       gpsLat: typeof payload.gpsLat === "number" ? payload.gpsLat : null,
       gpsLng: typeof payload.gpsLng === "number" ? payload.gpsLng : null,
+      gpsAccuracy: typeof payload.gpsAccuracy === "number" ? Math.round(payload.gpsAccuracy) : null,
       mapsUrl: String(payload.mapsUrl || "").slice(0, 300),
+      liveTracking: Boolean(payload.liveTracking),
+      locationUpdatedAt: typeof payload.gpsLat === "number" ? now : now,
+      callerEmail: String((curUser && curUser.email) || payload.callerEmail || "").slice(0, 200),
+      callerDisplayName: String((curUser && curUser.displayName) || payload.callerDisplayName || "").slice(0, 120),
+      callerPhotoUrl: String((curUser && curUser.photoURL) || payload.callerPhotoUrl || "").slice(0, 500),
+      authProvider: isGoogle ? "google" : "anonymous",
       status: "pending",
       isSample: false,
       createdAt: now,
       updatedAt: now
     };
 
-    const fb = FB();
-    if (cloudState.mode === "cloud" && fb && fb.isReady() && cloudState.uid) {
+    if (curUser && curUser.uid && cloudState.mode === "cloud" && fb && fb.isReady()) {
+      cloudState.uid = curUser.uid;
       const { id, ...docData } = req;
       await fb.db.collection("emergencies").doc(id).set(docData);
       watchActivePatientEmergency(id);
@@ -873,6 +884,57 @@
     db.emergencies.unshift(req);
     save(db, { type: "emergency_created", emergencyId: req.id, emergency: req });
     return { ...req, synced: "local", reason: cloudState.reason };
+  }
+
+  async function updateEmergencyLocation(emergencyId, loc) {
+    if (!emergencyId) return false;
+    const now = Date.now();
+    const gpsLat = typeof loc.gpsLat === "number" ? Number(loc.gpsLat.toFixed(6)) : null;
+    const gpsLng = typeof loc.gpsLng === "number" ? Number(loc.gpsLng.toFixed(6)) : null;
+    const gpsAccuracy = typeof loc.gpsAccuracy === "number" ? Math.min(50000, Math.max(0, Math.round(loc.gpsAccuracy))) : null;
+    const mapsUrl = gpsLat !== null && gpsLng !== null ? `https://www.google.com/maps?q=${gpsLat},${gpsLng}` : "";
+    const liveTracking = Boolean(loc.liveTracking);
+
+    const fb = FB();
+    if (cloudState.mode === "cloud" && fb && fb.isReady() && fb.auth && fb.auth.currentUser) {
+      await fb.db.collection("emergencies").doc(emergencyId).update({
+        gpsLat,
+        gpsLng,
+        gpsAccuracy,
+        mapsUrl,
+        liveTracking,
+        locationUpdatedAt: now,
+        updatedAt: now
+      });
+      return true;
+    }
+
+    const db = getDbSnapshot();
+    const item = db.emergencies.find((e) => e.id === emergencyId);
+    if (item) {
+      item.gpsLat = gpsLat;
+      item.gpsLng = gpsLng;
+      item.gpsAccuracy = gpsAccuracy;
+      item.mapsUrl = mapsUrl;
+      item.liveTracking = liveTracking;
+      item.locationUpdatedAt = now;
+      item.updatedAt = now;
+      save(db, { type: "emergency_status", emergencyId });
+    }
+    return false;
+  }
+
+  function refreshAuthUser(user) {
+    if (user && user.uid) {
+      cloudState.mode = "cloud";
+      cloudState.uid = user.uid;
+      cloudState.errorCode = "";
+      cloudState.reason = "Signed in live to Firebase";
+      patientCloudPromise = Promise.resolve(cloudState);
+      emit("cloud_status", cloudState);
+      watchActivePatientThread();
+      watchActivePatientEmergency();
+    }
   }
 
   async function updateEmergencyStatus(emergencyId, status) {
@@ -1028,6 +1090,8 @@
     setThreadStatus,
     deleteThread,
     createEmergencyRequest,
+    updateEmergencyLocation,
+    refreshAuthUser,
     updateEmergencyStatus,
     deleteEmergency,
     buildWhatsappUrl,
